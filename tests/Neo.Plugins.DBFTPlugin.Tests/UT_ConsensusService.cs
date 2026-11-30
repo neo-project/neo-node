@@ -913,6 +913,45 @@ public class UT_ConsensusService : TestKit
         Assert.AreEqual(delayBefore, (TimeSpan)delayField.GetValue(actor)!);
     }
 
+    [TestMethod]
+    public void Primary_RejectsPrepareResponseAndCommitBeforePrepareRequest()
+    {
+        var service = ActorOfAsTestActorRef<ConsensusService>(ConsensusService.Props(neoSystem, CreateCompatibleSettings(), new TestSigner()));
+        var actor = service.UnderlyingActor;
+        InvokeConsensusMethod(actor, "OnStart");
+        var context = GetConsensusContext(actor);
+        context.MyIndex = context.Block.PrimaryIndex;
+        Assert.IsTrue(context.IsPrimary);
+        Assert.IsFalse(context.RequestSentOrReceived);
+
+        var byzIndex = (byte)((context.Block.PrimaryIndex + 1) % context.Validators.Length);
+        var bogusResponse = WithWitness(context.CreatePayload(new PrepareResponse
+        {
+            BlockIndex = context.Block.Index,
+            ValidatorIndex = byzIndex,
+            ViewNumber = context.ViewNumber,
+            PreparationHash = UInt256.Zero
+        }));
+        var bogusCommit = WithWitness(context.CreatePayload(new Commit
+        {
+            BlockIndex = context.Block.Index,
+            ValidatorIndex = byzIndex,
+            ViewNumber = context.ViewNumber,
+            Signature = new byte[64]
+        }));
+        service.Tell(new Blockchain.RelayResult(bogusResponse, VerifyResult.Succeed));
+        service.Tell(new Blockchain.RelayResult(bogusCommit, VerifyResult.Succeed));
+        Assert.IsNull(context.PreparationPayloads[byzIndex]);
+        Assert.IsNull(context.CommitPayloads[byzIndex]);
+
+        InvokeConsensusMethod(actor, "SendPrepareRequest");
+
+        Assert.IsTrue(context.RequestSentOrReceived);
+        Assert.IsNull(context.PreparationPayloads[byzIndex]);
+        Assert.IsNull(context.CommitPayloads[byzIndex]);
+        Assert.AreEqual(1, context.PreparationPayloads.Count(p => p != null));
+    }
+
     private static ConsensusContext GetConsensusContext(ConsensusService actor)
     {
         return (ConsensusContext)typeof(ConsensusService)
