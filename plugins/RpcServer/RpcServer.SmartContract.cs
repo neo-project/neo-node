@@ -26,6 +26,8 @@ namespace Neo.Plugins.RpcServer;
 
 partial class RpcServer
 {
+    private static readonly MinimumRequiredFeeReader<ApplicationEngine> MinimumRequiredFee = new();
+
     private readonly Dictionary<Guid, Session> sessions = new();
     private Timer? timer;
 
@@ -74,6 +76,8 @@ partial class RpcServer
             json["state"] = session.Engine.State;
             // Gas consumed in the unit of datoshi, 1 GAS = 10^8 datoshi
             json["gasconsumed"] = session.Engine.FeeConsumed.ToString();
+            if (MinimumRequiredFee.Read(session.Engine, session.Engine.FeeConsumed) is long minimumFee)
+                json["minimumrequiredfee"] = minimumFee.ToString(System.Globalization.CultureInfo.InvariantCulture);
             json["exception"] = GetExceptionMessage(session.Engine.FaultException);
             var resultSerializer = new InvokeResultJsonSerializer(session, settings.MaxItemResponseSize,
                 settings.MaxResultStackSize, settings.MaxNotificationsSize);
