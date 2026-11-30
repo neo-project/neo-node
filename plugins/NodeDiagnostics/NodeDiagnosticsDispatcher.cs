@@ -33,6 +33,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     private long _droppedEvents;
     private readonly Lock _dropWarningLock = new();
     private DateTimeOffset _lastDropWarning = DateTimeOffset.MinValue;
+    private int _queuedEvents;
     private readonly Lock _livenessLock = new();
     private uint? _lastObservedBlockHeight;
     private DateTimeOffset? _lastBlockAdvanceAt;
@@ -54,7 +55,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.Wait
+            FullMode = BoundedChannelFullMode.DropWrite
         });
     }
 
@@ -72,8 +73,37 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     public bool TryEnqueue(NodeDiagnosticsEvent nodeEvent)
     {
         if (!_settings.Enabled || !_settings.HasEventSinks) return false;
-        if (_channel.Writer.TryWrite(nodeEvent)) return true;
+        nodeEvent = EnrichWithNodeState(nodeEvent);
 
+        // The channel discards new writes once it is full (DropWrite), so occupancy is
+        // tracked here to keep drop accounting and the returned result accurate.
+        bool queued;
+        lock (_dropWarningLock)
+        {
+            if (_queuedEvents < _settings.MaxQueueSize)
+            {
+                _queuedEvents++;
+                queued = true;
+            }
+            else
+            {
+                queued = false;
+            }
+        }
+        if (queued && _channel.Writer.TryWrite(nodeEvent)) return true;
+        if (queued)
+        {
+            lock (_dropWarningLock)
+            {
+                _queuedEvents--;
+            }
+        }
+        WarnOnDrop();
+        return false;
+    }
+
+    private void WarnOnDrop()
+    {
         var dropped = Interlocked.Increment(ref _droppedEvents);
         lock (_dropWarningLock)
         {
@@ -86,12 +116,12 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
                     dropped);
             }
         }
-        return false;
     }
 
     public bool SendNow(NodeDiagnosticsEvent nodeEvent)
     {
         if (!_settings.Enabled) return false;
+        nodeEvent = EnrichWithNodeState(nodeEvent);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(_settings.FlushTimeoutMilliseconds));
         try
         {
@@ -117,12 +147,16 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     internal void RecordBlockPersisted(uint blockIndex, DateTimeOffset timestamp) =>
         ObserveBlockHeight(blockIndex, timestamp);
 
-    internal Task<bool> SendConsensusStallIfNeededAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    internal async Task<bool> SendConsensusStallIfNeededAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
         var system = _systemProvider();
         var nodeState = GetNodeState(system, now);
-        if (!ShouldReportConsensusStall(nodeState)) return Task.FromResult(false);
-        return SendEventsAsync([NodeDiagnosticsEvent.ConsensusStall(_settings, system, nodeState)], cancellationToken);
+        if (!IsConsensusStallReportDue(nodeState)) return false;
+        var sent = await SendEventsAsync([NodeDiagnosticsEvent.ConsensusStall(_settings, system, nodeState)], cancellationToken).ConfigureAwait(false);
+        // Record the height only after a successful send, so the next tick retries a failed upload.
+        if (sent && nodeState.BlockHeight is { } blockHeight)
+            MarkConsensusStallReported(blockHeight);
+        return sent;
     }
 
     internal async Task<bool> SendEventsAsync(IReadOnlyList<NodeDiagnosticsEvent> events, CancellationToken cancellationToken)
@@ -298,6 +332,18 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
         return tags;
     }
 
+    private NodeDiagnosticsEvent EnrichWithNodeState(NodeDiagnosticsEvent nodeEvent)
+    {
+        if (nodeEvent.BlockHeight is not null) return nodeEvent;
+        var state = GetNodeState(_systemProvider(), DateTimeOffset.UtcNow);
+        return nodeEvent with
+        {
+            BlockHeight = state.BlockHeight,
+            HeaderHeight = state.HeaderHeight,
+            SecondsSinceLastBlockAdvance = state.SecondsSinceLastBlockAdvance
+        };
+    }
+
     private NodeDiagnosticsNodeState GetNodeState(NeoSystem? system, DateTimeOffset now)
     {
         uint? blockHeight = null;
@@ -346,7 +392,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
         }
     }
 
-    private bool ShouldReportConsensusStall(NodeDiagnosticsNodeState nodeState)
+    private bool IsConsensusStallReportDue(NodeDiagnosticsNodeState nodeState)
     {
         if (nodeState.BlockHeight is null || nodeState.SecondsSinceLastBlockAdvance is null)
             return false;
@@ -355,10 +401,17 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
 
         lock (_livenessLock)
         {
-            if (_lastReportedConsensusStallHeight == nodeState.BlockHeight)
-                return false;
-            _lastReportedConsensusStallHeight = nodeState.BlockHeight;
-            return true;
+            return _lastReportedConsensusStallHeight != nodeState.BlockHeight;
+        }
+    }
+
+    private void MarkConsensusStallReported(uint blockHeight)
+    {
+        lock (_livenessLock)
+        {
+            // A block persisted while the report was in flight resets the tracking.
+            if (_lastObservedBlockHeight == blockHeight)
+                _lastReportedConsensusStallHeight = blockHeight;
         }
     }
 
@@ -371,7 +424,13 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
             while (await _channel.Reader.WaitToReadAsync(_shutdown.Token).ConfigureAwait(false))
             {
                 while (batch.Count < _settings.BatchSize && _channel.Reader.TryRead(out var nodeEvent))
+                {
+                    lock (_dropWarningLock)
+                    {
+                        _queuedEvents--;
+                    }
                     batch.Add(nodeEvent);
+                }
 
                 if (batch.Count == 0) continue;
 
@@ -393,10 +452,12 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     {
         try
         {
-            while (!_shutdown.IsCancellationRequested)
+            // A fixed wall-clock schedule keeps the ping period independent of slow sinks and retries.
+            await SendHeartbeatAsync(_shutdown.Token).ConfigureAwait(false);
+            using var timer = new PeriodicTimer(_settings.HeartbeatInterval);
+            while (await timer.WaitForNextTickAsync(_shutdown.Token).ConfigureAwait(false))
             {
                 await SendHeartbeatAsync(_shutdown.Token).ConfigureAwait(false);
-                await Task.Delay(_settings.HeartbeatInterval, _shutdown.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)

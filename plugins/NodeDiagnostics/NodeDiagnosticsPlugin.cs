@@ -125,8 +125,9 @@ public sealed class NodeDiagnosticsPlugin : Plugin
         if (_dispatcher is null) return;
 
         var report = NodeDiagnosticsEvent.FromException("UnobservedTaskException", e.Exception, false, _settings, _system);
-        _dispatcher.TryEnqueue(report);
-        e.SetObserved();
+        // Observe only after the report is queued, so a dropped event keeps its normal process-wide path.
+        if (_dispatcher.TryEnqueue(report))
+            e.SetObserved();
     }
 
     private void Blockchain_Committed_Handler(NeoSystem system, Block block) =>

@@ -55,7 +55,7 @@ internal sealed class NodeDiagnosticsSettings : IPluginSettings
         SendStartupDiagnosticEvent = section.GetValue("SendStartupDiagnosticEvent", false);
         IncludeStackTrace = section.GetValue("IncludeStackTrace", true);
         HeartbeatIntervalSeconds = section.GetValue("HeartbeatIntervalSeconds", 60);
-        ConsensusStallThresholdSeconds = section.GetValue("ConsensusStallThresholdSeconds", 30);
+        ConsensusStallThresholdSeconds = section.GetValue("ConsensusStallThresholdSeconds", 120);
         MaxQueueSize = section.GetValue("MaxQueueSize", 1024);
         BatchSize = section.GetValue("BatchSize", 10);
         MaxRetries = section.GetValue("MaxRetries", 3);
@@ -130,7 +130,7 @@ internal sealed class NodeDiagnosticsSettings : IPluginSettings
         bool sendStartupDiagnosticEvent = false,
         bool includeStackTrace = true,
         int heartbeatIntervalSeconds = 60,
-        int consensusStallThresholdSeconds = 30,
+        int consensusStallThresholdSeconds = 120,
         int maxQueueSize = 1024,
         int batchSize = 10,
         int maxRetries = 0,
@@ -170,8 +170,8 @@ internal sealed class NodeDiagnosticsSettings : IPluginSettings
             throw new ArgumentException("ServiceName cannot be empty.", nameof(ServiceName));
         if (HeartbeatIntervalSeconds < 30)
             throw new ArgumentOutOfRangeException(nameof(HeartbeatIntervalSeconds), HeartbeatIntervalSeconds, "HeartbeatIntervalSeconds must be at least 30.");
-        if (ConsensusStallThresholdSeconds <= 0)
-            throw new ArgumentOutOfRangeException(nameof(ConsensusStallThresholdSeconds), ConsensusStallThresholdSeconds, "ConsensusStallThresholdSeconds must be greater than zero.");
+        if (ConsensusStallThresholdSeconds < 60)
+            throw new ArgumentOutOfRangeException(nameof(ConsensusStallThresholdSeconds), ConsensusStallThresholdSeconds, "ConsensusStallThresholdSeconds must be at least 60 to cover one DBFT view-change window.");
         if (MaxQueueSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(MaxQueueSize), MaxQueueSize, "MaxQueueSize must be greater than zero.");
         if (BatchSize <= 0)

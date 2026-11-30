@@ -53,7 +53,7 @@ public class UT_NodeDiagnosticsSettings
             },
             "SendStartupDiagnosticEvent": true,
             "HeartbeatIntervalSeconds": 120,
-            "ConsensusStallThresholdSeconds": 30,
+            "ConsensusStallThresholdSeconds": 120,
             "RequestTimeoutMilliseconds": 2500,
             "Sinks": [
               {
@@ -99,7 +99,7 @@ public class UT_NodeDiagnosticsSettings
         Assert.AreEqual("eu", settings.Tags["region"]);
         Assert.IsTrue(settings.SendStartupDiagnosticEvent);
         Assert.AreEqual(120, settings.HeartbeatIntervalSeconds);
-        Assert.AreEqual(30, settings.ConsensusStallThresholdSeconds);
+        Assert.AreEqual(120, settings.ConsensusStallThresholdSeconds);
         Assert.AreEqual(2500, settings.RequestTimeoutMilliseconds);
         Assert.HasCount(3, settings.Sinks);
         Assert.AreEqual("Primary error sink", settings.Sinks[0].Description);
@@ -174,27 +174,22 @@ public class UT_NodeDiagnosticsSettings
     }
 
     [TestMethod]
-    public void Load_AllowsHttpEndpointWithoutCredentials()
+    public void Load_RejectsHttpEndpoints()
     {
-        NodeDiagnosticsSettings.Load(BuildSection("""
+        Assert.ThrowsExactly<ArgumentException>(() => NodeDiagnosticsSettings.Load(BuildSection("""
         {
           "PluginConfiguration": {
             "Sinks": [
               {
-                "Name": "local-dev",
+                "Name": "plain-http",
                 "Kind": "ErrorCollector",
                 "Provider": "CustomWebhook",
-                "Endpoint": "http://localhost:8080/events",
-                "Headers": {
-                  "X-Team": "ops"
-                }
+                "Endpoint": "http://localhost:8080/events"
               }
             ]
           }
         }
-        """));
-
-        Assert.IsTrue(NodeDiagnosticsSettings.Default.Enabled);
+        """)));
     }
 
     [TestMethod]
@@ -279,6 +274,18 @@ public class UT_NodeDiagnosticsSettings
         {
           "PluginConfiguration": {
             "ConsensusStallThresholdSeconds": 0
+          }
+        }
+        """)));
+    }
+
+    [TestMethod]
+    public void Load_RejectsLowConsensusStallThreshold()
+    {
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => NodeDiagnosticsSettings.Load(BuildSection("""
+        {
+          "PluginConfiguration": {
+            "ConsensusStallThresholdSeconds": 45
           }
         }
         """)));

@@ -36,7 +36,7 @@ Configure the plugin in `NodeDiagnostics.json`.
     },
     "SendStartupDiagnosticEvent": false,
     "HeartbeatIntervalSeconds": 60,
-    "ConsensusStallThresholdSeconds": 30,
+    "ConsensusStallThresholdSeconds": 120,
     "RequestTimeoutMilliseconds": 5000,
     "MaxRetries": 3,
     "Sinks": [
@@ -63,13 +63,13 @@ Configure the plugin in `NodeDiagnostics.json`.
 
 Do not commit production tokens to source control. Prefer injecting the final plugin configuration from deployment tooling or a secret manager.
 
-Endpoints that send `Token` values or credential headers such as `Authorization`, `X-Api-Key`, or `X-Sentry-Auth` must use HTTPS. Plain HTTP is only accepted for unauthenticated local development or trusted internal test endpoints.
+All sink endpoints must use HTTPS. Heartbeat providers and Google Cloud Error Reporting can carry secrets in the endpoint path or query (for example `http://hc-ping.com/<uuid>`), so plain HTTP is rejected for every enabled sink.
 
 Set `SendStartupDiagnosticEvent` to `true` during rollout if you want the plugin to send a single error-level diagnostic event on startup. This is useful for confirming that endpoint, token, header, and payload settings are accepted by the target platform. Turn it off after validation if the target platform should only receive real failures.
 
 For process-level uptime, configure a Better Stack or Healthchecks heartbeat URL. For node-level liveness, configure a `CustomWebhook` sink with `Kind` set to `StatusMonitor`; heartbeat payloads include block height, header height, and the number of seconds since the local block height last advanced.
 
-If the local block height does not advance for `ConsensusStallThresholdSeconds` seconds, the plugin sends a `ConsensusStall` error event to error collector and notification sinks. The default threshold is 30 seconds. The same stalled height is reported once and reporting resets after the next persisted block.
+If the local block height does not advance for `ConsensusStallThresholdSeconds` seconds, the plugin sends a `ConsensusStall` error event to error collector and notification sinks. The default threshold is 120 seconds, which covers at least one DBFT view-change window at default settings. The same stalled height is reported once; a failed upload is retried on the next check and reporting resets after the next persisted block.
 
 ## Reliability behavior
 

@@ -239,10 +239,10 @@ public class UT_NodeDiagnosticsDispatcher
                     NodeDiagnosticsProvider.CustomWebhook,
                     new Uri("https://collector.example/v1/events"))
             ],
-            consensusStallThresholdSeconds: 30);
+            consensusStallThresholdSeconds: 120);
         using var dispatcher = new NodeDiagnosticsDispatcher(settings, client);
         var now = DateTimeOffset.UtcNow;
-        dispatcher.RecordBlockPersisted(100, now - TimeSpan.FromSeconds(31));
+        dispatcher.RecordBlockPersisted(100, now - TimeSpan.FromSeconds(121));
 
         var sent = await dispatcher.SendConsensusStallIfNeededAsync(now, CancellationToken.None);
         var duplicate = await dispatcher.SendConsensusStallIfNeededAsync(now.AddSeconds(1), CancellationToken.None);
@@ -255,8 +255,39 @@ public class UT_NodeDiagnosticsDispatcher
         Assert.AreEqual("ConsensusStall", item.GetProperty("eventType").GetString());
         Assert.AreEqual("error", item.GetProperty("severity").GetString());
         Assert.AreEqual(100u, item.GetProperty("blockHeight").GetUInt32());
-        Assert.AreEqual(31, item.GetProperty("secondsSinceLastBlockAdvance").GetInt32());
+        Assert.AreEqual(121, item.GetProperty("secondsSinceLastBlockAdvance").GetInt32());
         Assert.AreEqual("consensus", item.GetProperty("source").GetString());
+    }
+
+    [TestMethod]
+    public async Task SendConsensusStallIfNeededAsync_RetriesSameHeightAfterFailedSend()
+    {
+        var handler = new TestHttpMessageHandler();
+        handler.StatusCodes.Enqueue(HttpStatusCode.InternalServerError);
+        using var client = new HttpClient(handler);
+        var settings = NodeDiagnosticsSettings.Create(
+            sinks:
+            [
+                new NodeDiagnosticsSinkSettings(
+                    "custom-errors",
+                    NodeDiagnosticsSinkKind.ErrorCollector,
+                    NodeDiagnosticsProvider.CustomWebhook,
+                    new Uri("https://collector.example/v1/events"))
+            ],
+            consensusStallThresholdSeconds: 120,
+            maxRetries: 0);
+        using var dispatcher = new NodeDiagnosticsDispatcher(settings, client);
+        var now = DateTimeOffset.UtcNow;
+        dispatcher.RecordBlockPersisted(100, now - TimeSpan.FromSeconds(121));
+
+        var failed = await dispatcher.SendConsensusStallIfNeededAsync(now, CancellationToken.None);
+        var retried = await dispatcher.SendConsensusStallIfNeededAsync(now.AddSeconds(1), CancellationToken.None);
+
+        Assert.IsFalse(failed);
+        Assert.IsTrue(retried);
+        Assert.HasCount(2, handler.Requests);
+        using var document = JsonDocument.Parse(handler.Bodies[1]);
+        Assert.AreEqual(100u, document.RootElement.GetProperty("events")[0].GetProperty("blockHeight").GetUInt32());
     }
 
     [TestMethod]
