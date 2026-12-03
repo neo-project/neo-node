@@ -175,6 +175,33 @@ public partial class UT_RpcServer
     }
 
     [TestMethod]
+    public void TestInvokeScriptPreservesPerItemResponseSize()
+    {
+        using var scriptBuilder = new ScriptBuilder();
+        scriptBuilder.EmitPush(new byte[80]);
+        scriptBuilder.Emit(OpCode.DUP);
+
+        var settings = RpcServersSettings.Default with { MaxItemResponseSize = 150 };
+        var rpcServer = new RpcServer(_neoSystem, settings);
+        var result = (JObject)rpcServer.InvokeScript(scriptBuilder.ToArray());
+        var stack = (JArray)result["stack"];
+
+        Assert.AreEqual(nameof(VMState.HALT), result["state"].AsString());
+        Assert.HasCount(2, stack);
+        Assert.AreEqual(nameof(ByteString), stack[0]["type"].AsString());
+        Assert.AreEqual(nameof(ByteString), stack[1]["type"].AsString());
+
+        var limitedServer = new RpcServer(_neoSystem, settings with { MaxResultStackSize = 150 });
+        var limitedResult = (JObject)limitedServer.InvokeScript(scriptBuilder.ToArray());
+        var limitedStack = (JArray)limitedResult["stack"];
+
+        Assert.AreEqual(nameof(VMState.HALT), limitedResult["state"].AsString());
+        Assert.HasCount(2, limitedStack);
+        Assert.AreEqual(nameof(ByteString), limitedStack[0]["type"].AsString());
+        Assert.AreEqual("error: Max size reached.", limitedStack[1].AsString());
+    }
+
+    [TestMethod]
     public void TestInvokeFunction_FaultState()
     {
         // Attempt to call a non-existent method
@@ -368,6 +395,61 @@ public partial class UT_RpcServer
         Assert.IsTrue(firstChange.ContainsProperty("key"));
         Assert.IsTrue(firstChange.ContainsProperty("value"));
         Assert.IsTrue(new[] { "Added", "Changed", "Deleted" }.Contains(firstChange["state"].AsString()));
+    }
+
+    [TestMethod]
+    public void TestIteratorSessions_RejectNewAtCapacity()
+    {
+        using var rpcServer = new RpcServer(_neoSystem, _rpcServerSettings with
+        {
+            MaxSessions = 2,
+            SessionExpirationTime = TimeSpan.FromMinutes(1)
+        });
+
+        var responses = Enumerable.Range(0, 2)
+            .Select(_ => (JObject)rpcServer.InvokeFunction(s_neoHash, "getAllCandidates"))
+            .ToArray();
+        var ex = Assert.ThrowsExactly<RpcException>(() => rpcServer.InvokeFunction(s_neoHash, "getAllCandidates"));
+        Assert.AreEqual(RpcError.AccessDenied.Code, ex.HResult);
+        Assert.Contains("State iterator session capacity reached", ex.Message);
+
+        foreach (var response in responses)
+        {
+            var sessionId = response["session"].AsParameter<Guid>();
+            var iteratorId = response["stack"][0]["id"].AsParameter<Guid>();
+            Assert.IsEmpty((JArray)rpcServer.TraverseIterator(sessionId, iteratorId, 1));
+        }
+
+        var terminatedSessionId = responses[0]["session"].AsParameter<Guid>();
+        Assert.IsTrue(rpcServer.TerminateSession(terminatedSessionId).AsBoolean());
+        var replacement = (JObject)rpcServer.InvokeFunction(s_neoHash, "getAllCandidates");
+        Assert.IsEmpty((JArray)rpcServer.TraverseIterator(
+            replacement["session"].AsParameter<Guid>(), replacement["stack"][0]["id"].AsParameter<Guid>(), 1));
+    }
+
+    [TestMethod]
+    public void TestIteratorSessions_TraversalDoesNotExtendExpiration()
+    {
+        using var rpcServer = new RpcServer(_neoSystem, _rpcServerSettings with
+        {
+            MaxSessions = 1,
+            SessionExpirationTime = TimeSpan.FromSeconds(1)
+        });
+
+        var response = (JObject)rpcServer.InvokeFunction(s_neoHash, "getAllCandidates");
+        var sessionId = response["session"].AsParameter<Guid>();
+        var iteratorId = response["stack"][0]["id"].AsParameter<Guid>();
+
+        Thread.Sleep(300);
+        Assert.IsEmpty((JArray)rpcServer.TraverseIterator(sessionId, iteratorId, 1));
+        Thread.Sleep(750);
+        rpcServer.OnTimer(null);
+
+        var ex = Assert.ThrowsExactly<RpcException>(() => rpcServer.TraverseIterator(sessionId, iteratorId, 1));
+        Assert.AreEqual(RpcError.UnknownSession.Code, ex.HResult);
+
+        var replacement = (JObject)rpcServer.InvokeFunction(s_neoHash, "getAllCandidates");
+        Assert.IsNotNull(replacement["session"]);
     }
 
     [TestMethod]
