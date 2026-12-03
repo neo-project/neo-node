@@ -17,12 +17,16 @@
         "MaxGasInvoke": 20,
         "MaxFee": 0.1,
         "MaxRequestBodySize": 1048576,
+        "MaxBatchSize": 10,
         "MaxItemResponseSize": 102400,
+        "MaxResultStackSize": 2147483647,
+        "MaxNotificationsSize": 2147483647,
         "MaxConcurrentConnections": 40,
         "MaxIteratorResultItems": 100,
         "MaxStackSize": 65535,
         "DisabledMethods": [ "openwallet" ],
         "SessionEnabled": false,
+        "MaxSessions": 100,
         "SessionExpirationTime": 60,
         "FindStoragePageSize": 50
       }
