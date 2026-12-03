@@ -74,8 +74,7 @@ static class Helper
             if (ip[4] == 0x00 && ip[5] == 0x01) return true;
             if (ip.AsSpan(4, 8).IndexOfAnyExcept((byte)0) < 0)
             {
-                ipAddress = new IPAddress(ip.AsSpan(12, 4));
-                ip = ipAddress.GetAddressBytes();
+                return new IPAddress(ip.AsSpan(12, 4)).IsInternal();
             }
         }
 
