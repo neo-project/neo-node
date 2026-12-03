@@ -52,7 +52,15 @@ class OracleHttpsProtocol : IOracleProtocol
         foreach (string type in OracleSettings.Default.AllowedContentTypes)
             client.DefaultRequestHeaders.Accept.ParseAdd(type);
         client.Timeout = OracleSettings.Default.Https.Timeout;
+        if (!OracleSettings.Default.AllowPrivateHost && UsesProxy(HttpClient.DefaultProxy, new Uri("https://neo.org/")))
+            OracleService.PluginLogger?.Warning("Oracle HTTPS requests go through a proxy. The proxy resolves the destination itself, " +
+                "so the private host check runs only before each request; configure the proxy to refuse private addresses.");
     }
+
+    /// <summary>
+    /// Whether requests to <paramref name="uri"/> go through <paramref name="proxy"/> (HTTPS_PROXY / ALL_PROXY when not set in code).
+    /// </summary>
+    internal static bool UsesProxy(IWebProxy proxy, Uri uri) => proxy is not null && !proxy.IsBypassed(uri);
 
     public void Dispose()
     {
@@ -143,6 +151,8 @@ class OracleHttpsProtocol : IOracleProtocol
     /// Resolves the host again at connect time and connects only to the addresses checked here,
     /// so a DNS answer that changes after the request-level check cannot reach a private host.
     /// Connections to a proxy are not checked here; the request-level check still applies to them.
+    /// A proxy resolves the destination host itself, so this pinning does not cover proxied requests:
+    /// when HTTPS_PROXY or ALL_PROXY is set, the proxy has to refuse private addresses (Configure logs a warning).
     /// </summary>
     private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context,
         Func<string, CancellationToken, Task<IPAddress[]>> resolve, CancellationToken cancellation)

@@ -443,6 +443,16 @@ public class UT_OracleHttpsProtocol
         }
     }
 
+    [TestMethod]
+    public void UsesProxy_DetectsConfiguredProxy()
+    {
+        var uri = new Uri("https://proxied.example/");
+        Assert.IsTrue(OracleHttpsProtocol.UsesProxy(new WebProxy("http://127.0.0.1:3128"), uri));
+        Assert.IsFalse(OracleHttpsProtocol.UsesProxy(new WebProxy("http://127.0.0.1:3128", false, ["proxied\\.example"]), uri));
+        Assert.IsFalse(OracleHttpsProtocol.UsesProxy(new WebProxy(), uri));
+        Assert.IsFalse(OracleHttpsProtocol.UsesProxy(null, uri));
+    }
+
     private static void LoadSettings(bool allowPrivateHost)
     {
         var section = new ConfigurationBuilder()
