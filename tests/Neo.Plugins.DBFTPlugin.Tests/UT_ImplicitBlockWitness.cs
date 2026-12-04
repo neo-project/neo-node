@@ -189,8 +189,10 @@ public class UT_ImplicitBlockWitness : TestKit
             Assert.AreEqual(leadingBefore, validators[0]);
             Assert.AreEqual(nextConsensus, Contract.GetBFTAddress(validators), "the explicit form");
             // The script of the rule is reached through reflection, so that this file also compiles on a
-            // Neo library that predates it; the guard above keeps the test from running there.
-            byte[] script = (byte[])typeof(NeoToken).GetMethod("GetNextBlockVerificationScript")!.Invoke(null, [snapshot, (object)protocol.ValidatorsCount])!;
+            // Neo library that predates it; the guard above keeps the test from running there. It is an
+            // instance method of the native contract, so the target is the NEO instance, not null.
+            var getScript = typeof(NeoToken).GetMethod("GetNextBlockVerificationScript")!;
+            byte[] script = (byte[])getScript.Invoke(NativeContract.NEO, [snapshot, (object)protocol.ValidatorsCount])!;
             Assert.AreEqual(nextConsensus, script.ToScriptHash(), "the implicit form");
         }
     }
