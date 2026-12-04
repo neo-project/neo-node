@@ -13,6 +13,7 @@ using Microsoft.Extensions.Configuration;
 using Neo.Cryptography.ECC;
 using Neo.Extensions;
 using Neo.IO;
+using Neo.Cryptography;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Persistence.Providers;
@@ -21,7 +22,10 @@ using Neo.Plugins.DBFTPlugin.Messages;
 using Neo.Sign;
 using Neo.SmartContract;
 using Neo.SmartContract.Native;
+using Neo.VM;
+using Neo.VM.Types;
 using Neo.Wallets;
+using System.Numerics;
 using System.Security.Cryptography;
 using ECPoint = Neo.Cryptography.ECC.ECPoint;
 
@@ -110,6 +114,85 @@ public class UT_ImplicitBlockWitness : TestKit
             context.CommitPayloads[i] = context.CreatePayload(commits[i]);
         }
         return (context, commits);
+    }
+
+    [TestMethod]
+    public void EpochStart_NextConsensusAndTheNextValidators_ReadTheSameState()
+    {
+        RequireChainCoreLibrary();
+        // The bytes a candidate is stored as, the way StorageItem stores an interoperable object.
+        static byte[] Candidate(bool registered, BigInteger votes)
+            => BinarySerializer.Serialize(new Struct { registered, votes }, ExecutionEngineLimits.Default);
+
+        // A committee of one: every block starts an epoch, so block 1 is produced the way the first
+        // block of an epoch is, its NextConsensus computed from the votes instead of the cache.
+        KeyPair standby = s_keys[0];
+        ECPoint leadingBefore = s_keys[1].PublicKey, leadingAfter = s_keys[2].PublicKey;
+        ProtocolSettings protocol = MockProtocolSettings.Default with { StandbyCommittee = [standby.PublicKey], ValidatorsCount = 1 };
+        using var chain = new NeoSystem(protocol, new MockMemoryStoreProvider(new MemoryStore()));
+
+        // An election is under way: two candidates, enough turnout for the votes to count, and the
+        // first one leading.
+        using (var snapshot = chain.GetSnapshotCache())
+        {
+            snapshot.Add(StorageKey.Create(NativeContract.NEO.Id, 1 /* NeoToken.Prefix_VotersCount */), new StorageItem(60_000_000));
+            snapshot.Add(StorageKey.Create(NativeContract.NEO.Id, 33 /* NeoToken.Prefix_Candidate */, leadingBefore.ToArray()),
+                new StorageItem(Candidate(true, 1)));
+            snapshot.Commit();
+        }
+
+        using ConsensusContext context = new(chain, CreateSettings(), new KeySetSigner([standby]));
+        context.Reset(0);
+        Assert.AreEqual(1u, context.Block.Index);
+        Assert.IsTrue(NeoToken.ShouldRefreshCommittee(context.Block.Index, protocol.CommitteeMembersCount));
+        Assert.AreEqual(leadingBefore, NativeContract.NEO.ComputeNextBlockValidators(context.Snapshot, protocol)[0]);
+        UInt160 nextConsensus = context.Block.NextConsensus;
+
+        // Block 1 is persisted. The ledger runs the native OnPersist before the transactions of the
+        // block, and that is where the committee cache is refreshed. The same call is made here, on
+        // the state the block starts from.
+        using (var snapshot = chain.GetSnapshotCache())
+        {
+            // The template of block 1 completed the way CreateBlock completes it, without transactions.
+            Header template = context.Block.Header;
+            Block persisted = new()
+            {
+                Header = new Header
+                {
+                    PrevHash = template.PrevHash, MerkleRoot = MerkleTree.ComputeRoot([]), Timestamp = template.Timestamp,
+                    Index = template.Index, PrimaryIndex = template.PrimaryIndex, NextConsensus = template.NextConsensus, Witness = Witness.Empty
+                },
+                Transactions = []
+            };
+            using (var engine = ApplicationEngine.Create(TriggerType.OnPersist, null, snapshot, persisted, protocol, 0))
+            {
+                using ScriptBuilder sb = new();
+                sb.EmitSysCall(ApplicationEngine.System_Contract_NativeOnPersist);
+                engine.LoadScript(sb.ToArray());
+                VMState state = engine.Execute();
+                Assert.AreEqual(VMState.HALT, state, engine.FaultException?.ToString());
+            }
+
+            // A transaction of block 1 turns the election around: counted by votes, the other
+            // candidate leads now.
+            snapshot.GetAndChange(StorageKey.Create(NativeContract.NEO.Id, 33 /* NeoToken.Prefix_Candidate */, leadingBefore.ToArray()))!.Value =
+                Candidate(true, 0);
+            snapshot.Add(StorageKey.Create(NativeContract.NEO.Id, 33 /* NeoToken.Prefix_Candidate */, leadingAfter.ToArray()),
+                new StorageItem(Candidate(true, 9)));
+            Assert.AreEqual(leadingAfter, NativeContract.NEO.ComputeNextBlockValidators(snapshot, protocol)[0]);
+
+            // The validators of block 2 come from the cache, which was refreshed before that
+            // transaction: they are the set that block 1 named in its NextConsensus, so block 2 is
+            // accepted in both forms. Had the cache been refreshed after the transactions, the two
+            // would differ and no honestly produced block 2 could be verified.
+            ECPoint[] validators = NativeContract.NEO.GetNextBlockValidators(snapshot, protocol.ValidatorsCount);
+            Assert.AreEqual(leadingBefore, validators[0]);
+            Assert.AreEqual(nextConsensus, Contract.GetBFTAddress(validators), "the explicit form");
+            // The script of the rule is reached through reflection, so that this file also compiles on a
+            // Neo library that predates it; the guard above keeps the test from running there.
+            byte[] script = (byte[])typeof(NeoToken).GetMethod("GetNextBlockVerificationScript")!.Invoke(null, [snapshot, (object)protocol.ValidatorsCount])!;
+            Assert.AreEqual(nextConsensus, script.ToScriptHash(), "the implicit form");
+        }
     }
 
     /// <summary>
