@@ -23,12 +23,21 @@ public class DbftSettings : IPluginSettings
 
     public UnhandledExceptionPolicy ExceptionPolicy { get; }
 
+    /// <summary>
+    /// Whether the blocks this node produces leave the verification script out of the block witness,
+    /// which is allowed once the chain activated the <c>Iara</c> hardfork. The node then takes the
+    /// script from the validator set kept by the NEO native contract instead of from the block.
+    /// Switch it off to go back to carrying the script, without any change on chain.
+    /// </summary>
+    public bool ImplicitBlockWitness { get; }
+
     public DbftSettings()
     {
         RecoveryLogs = "ConsensusState";
         IgnoreRecoveryLogs = false;
         AutoStart = true;
         MaxBlockSystemFee = 2000000000L;
+        ImplicitBlockWitness = true;
         ExceptionPolicy = UnhandledExceptionPolicy.StopNode;
     }
 
@@ -39,6 +48,7 @@ public class DbftSettings : IPluginSettings
         AutoStart = section.GetValue("AutoStart", true);
         MaxBlockSize = section.GetValue("MaxBlockSize", 262144u);
         MaxBlockSystemFee = section.GetValue("MaxBlockSystemFee", 2000000000L);
+        ImplicitBlockWitness = section.GetValue("ImplicitBlockWitness", true);
         ExceptionPolicy = section.GetValue("UnhandledExceptionPolicy", UnhandledExceptionPolicy.StopNode);
     }
 }

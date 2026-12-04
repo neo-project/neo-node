@@ -1,0 +1,280 @@
+// Copyright (C) 2015-2026 The Neo Project.
+//
+// UT_ImplicitBlockWitness.cs file belongs to the neo project and is free
+// software distributed under the MIT license, see the accompanying
+// LICENSE file in the main directory of the repository or
+// http://www.opensource.org/licenses/mit-license.php for more details.
+//
+// Redistribution and use in source and binary forms with or without
+// modifications are permitted.
+
+using Akka.TestKit.MsTest;
+using Microsoft.Extensions.Configuration;
+using Neo.Cryptography.ECC;
+using Neo.Extensions;
+using Neo.IO;
+using Neo.Network.P2P.Payloads;
+using Neo.Persistence;
+using Neo.Persistence.Providers;
+using Neo.Plugins.DBFTPlugin.Consensus;
+using Neo.Plugins.DBFTPlugin.Messages;
+using Neo.Sign;
+using Neo.SmartContract;
+using Neo.SmartContract.Native;
+using Neo.Wallets;
+using System.Security.Cryptography;
+using ECPoint = Neo.Cryptography.ECC.ECPoint;
+
+namespace Neo.Plugins.DBFTPlugin.Tests;
+
+/// <summary>
+/// Covers the producing side of the rule the <c>Iara</c> hardfork introduces: a block witness may
+/// leave its verification script out, the node that receives the block taking the script from the
+/// validator set kept by the NEO native contract. These cases need a Neo library that verifies such
+/// a witness: the producer only sends a block without the script when its own node accepts it.
+/// </summary>
+[TestClass]
+public class UT_ImplicitBlockWitness : TestKit
+{
+    private const int ValidatorCount = 4;
+    private const long BlockWitnessGas = 3_00000000L;
+
+    /// <summary>The validators of the chain. Their keys are known here, so blocks are signed for real.</summary>
+    private static readonly KeyPair[] s_keys = Enumerable.Range(1, ValidatorCount)
+        .Select(i => new KeyPair(SHA256.HashData([(byte)i])))
+        .ToArray();
+
+    private static readonly ProtocolSettings s_protocol = MockProtocolSettings.Default with
+    {
+        StandbyCommittee = s_keys.Select(k => k.PublicKey).ToArray(),
+        ValidatorsCount = ValidatorCount,
+    };
+
+    private NeoSystem neoSystem;
+
+    [TestInitialize]
+    public void Setup()
+    {
+        neoSystem = new NeoSystem(s_protocol, new MockMemoryStoreProvider(new MemoryStore()));
+    }
+
+    [TestCleanup]
+    public void Cleanup()
+    {
+        neoSystem?.Dispose();
+        Shutdown();
+    }
+
+    /// <summary>
+    /// The plugin settings, with the recovery logs off so that no store is created on disk, and the
+    /// local switch for the block witness set to <paramref name="implicitBlockWitness"/>.
+    /// </summary>
+    private static DbftSettings CreateSettings(bool implicitBlockWitness = true)
+    {
+        IConfigurationRoot config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+        {
+            ["PluginConfiguration:IgnoreRecoveryLogs"] = "true",
+            ["PluginConfiguration:ImplicitBlockWitness"] = implicitBlockWitness ? "true" : "false"
+        }).Build();
+        return new DbftSettings(config.GetSection("PluginConfiguration"));
+    }
+
+    /// <summary>
+    /// A consensus context for the block after genesis, holding the commit payloads of every
+    /// validator for view 0: everything <see cref="ConsensusContext.CreateBlock"/> needs. The
+    /// commits are returned, so that another context can be given the very same signatures.
+    /// </summary>
+    private (ConsensusContext Context, Commit[] Commits) CreateContext(DbftSettings settings)
+    {
+        RequireChainCoreLibrary();
+        ConsensusContext context = new(neoSystem, settings, new KeySetSigner(s_keys));
+        context.Reset(0);
+        Assert.AreEqual(1u, context.Block.Index);
+        Assert.AreEqual(ValidatorCount, context.Validators.Length);
+
+        context.TransactionHashes = [];
+        context.Transactions = new Dictionary<UInt256, Transaction>();
+        Assert.IsNotNull(context.EnsureHeader());
+        Commit[] commits = new Commit[ValidatorCount];
+        for (int i = 0; i < ValidatorCount; i++)
+        {
+            commits[i] = new Commit
+            {
+                BlockIndex = context.Block.Index,
+                ValidatorIndex = (byte)i,
+                ViewNumber = 0,
+                // Signed by the key of this validator; the validators are listed in the order of their
+                // public keys, which is not the order the keys were created in.
+                Signature = context.Block.Sign(s_keys.First(k => k.PublicKey.Equals(context.Validators[i])), s_protocol.Network)
+            };
+            context.CommitPayloads[i] = context.CreatePayload(commits[i]);
+        }
+        return (context, commits);
+    }
+
+    /// <summary>
+    /// A consensus context for the block after genesis whose validators committed <paramref name="commits"/>.
+    /// </summary>
+    private ConsensusContext CreateContext(DbftSettings settings, Commit[] commits)
+    {
+        var (context, _) = CreateContext(settings);
+        for (int i = 0; i < ValidatorCount; i++)
+        {
+            Assert.AreEqual(commits[i].BlockIndex, context.Block.Index);
+            context.CommitPayloads[i] = context.CreatePayload(commits[i]);
+        }
+        return context;
+    }
+
+    /// <summary>
+    /// Records in the state of the context that the <c>Iara</c> hardfork starts at <paramref name="height"/>,
+    /// the way the committee schedules a hardfork on chain.
+    /// </summary>
+    private static void ActivateIara(ConsensusContext context, uint height)
+    {
+        // PolicyContract.Prefix_Hardfork
+        context.Snapshot.Add(StorageKey.Create(NativeContract.Policy.Id, 25, "Iara"u8.ToArray()), new StorageItem(height));
+    }
+
+    /// <summary>The m-of-n script every node derives for the validators of the chain.</summary>
+    private static byte[] ExpectedScript(ConsensusContext context)
+    {
+        return Contract.CreateMultiSigRedeemScript(context.M, context.Validators);
+    }
+
+    /// <summary>Verifies the witness of <paramref name="block"/> the way a node receiving it does.</summary>
+    private static bool IsAccepted(Block block, ConsensusContext context)
+    {
+        return block.Header.VerifyWitnesses(s_protocol, context.Snapshot, BlockWitnessGas, capGas: false);
+    }
+
+    [TestMethod]
+    public void CreateBlock_BeforeActivation_CarriesTheVerificationScript()
+    {
+        using ConsensusContext context = CreateContext(CreateSettings()).Context;
+
+        Block block = context.CreateBlock();
+
+        Assert.AreEqual(ExpectedScript(context).ToHexString(), block.Header.Witness.VerificationScript.Span.ToHexString());
+        Assert.IsTrue(IsAccepted(block, context));
+    }
+
+    [TestMethod]
+    public void UseImplicitBlockWitness_NeedsTheSwitchAndTheHardfork()
+    {
+        using ConsensusContext context = CreateContext(CreateSettings(implicitBlockWitness: false)).Context;
+        Assert.IsFalse(context.UseImplicitBlockWitness);
+        ActivateIara(context, context.Block.Index);
+        Assert.IsFalse(context.UseImplicitBlockWitness, "switched off");
+
+        using ConsensusContext scheduledLater = CreateContext(CreateSettings()).Context;
+        Assert.IsFalse(scheduledLater.UseImplicitBlockWitness, "not active at this height");
+        ActivateIara(scheduledLater, scheduledLater.Block.Index);
+        Assert.IsTrue(scheduledLater.UseImplicitBlockWitness);
+    }
+
+    /// <summary>
+    /// These cases run against the Neo library of the chain, which verifies a block witness without
+    /// a script and derives the standby validators from the committee of their own record. An older
+    /// library has neither: it rejects that witness, and a settings record derived with a
+    /// <see langword="with"/> expression inherits the validators of the record it was derived from,
+    /// so the genesis block it builds does not match the validators of the chain.
+    /// </summary>
+    private static void RequireChainCoreLibrary()
+    {
+        if (typeof(NeoToken).GetMethod("GetNextBlockVerificationScript") is null)
+            Assert.Inconclusive("The Neo library this test runs on predates the rule for a block witness without a verification script.");
+    }
+
+    [TestMethod]
+    public void CreateBlock_AfterActivation_LeavesTheVerificationScriptOut()
+    {
+        // Both forms are built from the very same commit signatures, so the two witnesses can be compared.
+        (ConsensusContext signed, Commit[] commits) = CreateContext(CreateSettings());
+        using ConsensusContext explicitContext = CreateContext(CreateSettings(implicitBlockWitness: false), commits);
+        Block explicitBlock = explicitContext.CreateBlock();
+
+        using ConsensusContext context = CreateContext(CreateSettings(), commits);
+        ActivateIara(context, context.Block.Index);
+        Block block = context.CreateBlock();
+        signed.Dispose();
+
+        // Only the script is gone: the signatures are the very same bytes, and the block is the same block.
+        Assert.IsTrue(block.Header.Witness.VerificationScript.IsEmpty);
+        Assert.AreEqual(explicitBlock.Header.Witness.InvocationScript.Span.ToHexString(), block.Header.Witness.InvocationScript.Span.ToHexString());
+        Assert.AreEqual(explicitBlock.Hash, block.Hash);
+        Assert.IsTrue(block.Size < explicitBlock.Size);
+
+        // ... and it is the form this node accepts, also after travelling over the wire.
+        Assert.IsTrue(IsAccepted(block, context));
+        MemoryReader reader = new(block.ToArray());
+        Block received = reader.ReadSerializable<Block>();
+        Assert.AreEqual(block.Hash, received.Hash);
+        Assert.IsTrue(received.Header.Witness.VerificationScript.IsEmpty);
+        Assert.IsTrue(IsAccepted(received, context));
+    }
+
+    [TestMethod]
+    public void CreateBlock_ActivationAboveTheBlock_CarriesTheVerificationScript()
+    {
+        using ConsensusContext context = CreateContext(CreateSettings()).Context;
+        // Scheduled, but for the block after this one.
+        ActivateIara(context, context.Block.Index + 1);
+
+        Block block = context.CreateBlock();
+
+        Assert.AreEqual(ExpectedScript(context).ToHexString(), block.Header.Witness.VerificationScript.Span.ToHexString());
+    }
+
+    [TestMethod]
+    public void CreateBlock_SwitchedOff_CarriesTheVerificationScript()
+    {
+        using ConsensusContext context = CreateContext(CreateSettings(implicitBlockWitness: false)).Context;
+        ActivateIara(context, context.Block.Index);
+
+        Block block = context.CreateBlock();
+
+        Assert.AreEqual(ExpectedScript(context).ToHexString(), block.Header.Witness.VerificationScript.Span.ToHexString());
+        Assert.IsTrue(IsAccepted(block, context));
+    }
+
+    [TestMethod]
+    public void CreateBlock_NotAcceptedWithoutTheScript_CarriesTheVerificationScript()
+    {
+        using ConsensusContext context = CreateContext(CreateSettings()).Context;
+        ActivateIara(context, context.Block.Index);
+        // The state holds no validator set, so the node can not build the script the witness would
+        // be verified with. The block must not go out in a form this node itself rejects.
+        context.Snapshot.Delete(StorageKey.Create(NativeContract.NEO.Id, 14 /* NeoToken.Prefix_Committee */));
+
+        Block block = context.CreateBlock();
+
+        Assert.AreEqual(ExpectedScript(context).ToHexString(), block.Header.Witness.VerificationScript.Span.ToHexString());
+        Assert.IsTrue(IsAccepted(block, context));
+    }
+
+    [TestMethod]
+    public void Settings_ImplicitBlockWitness_FollowsTheHardforkByDefault()
+    {
+        Assert.IsTrue(new DbftSettings().ImplicitBlockWitness);
+        Assert.IsTrue(CreateSettings(implicitBlockWitness: true).ImplicitBlockWitness);
+        Assert.IsFalse(CreateSettings(implicitBlockWitness: false).ImplicitBlockWitness);
+
+        IConfigurationRoot config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string> { ["PluginConfiguration:IgnoreRecoveryLogs"] = "true" })
+            .Build();
+        Assert.IsTrue(new DbftSettings(config.GetSection("PluginConfiguration")).ImplicitBlockWitness);
+    }
+
+    /// <summary>
+    /// A signer holding every key of the test chain.
+    /// </summary>
+    private sealed class KeySetSigner(KeyPair[] keys) : ISigner
+    {
+        public bool ContainsSignable(ECPoint publicKey) => keys.Any(k => k.PublicKey.Equals(publicKey));
+
+        public ReadOnlyMemory<byte> SignBlock(Block block, ECPoint publicKey, uint network) => throw new NotSupportedException();
+
+        public Witness SignExtensiblePayload(ExtensiblePayload payload, DataCache snapshot, uint network) => throw new NotSupportedException();
+    }
+}
