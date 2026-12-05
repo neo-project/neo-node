@@ -345,6 +345,66 @@ public class UT_ImplicitBlockWitness : TestKit
         Assert.IsTrue(IsAccepted(block, context));
     }
 
+    /// <summary>
+    /// The producer never sends a form its own node would reject: with the hardfork in force, a node
+    /// whose library accepts a witness without a verification script leaves the script out, and one
+    /// whose library does not accept it keeps the script. This is the one case of the rule that a
+    /// library predating it can run, so it is not guarded and it holds on every library.
+    /// </summary>
+    [TestMethod]
+    public void CreateBlock_NeverSendsAFormItsOwnNodeWouldReject()
+    {
+        // The settings are built from scratch rather than derived from a record another test may have
+        // read already: an older library keeps the validators it computed once, so a derived record
+        // would report the validators of the record it came from instead of the committee given here.
+        ProtocolSettings protocol = new()
+        {
+            Network = MockProtocolSettings.Default.Network,
+            AddressVersion = MockProtocolSettings.Default.AddressVersion,
+            StandbyCommittee = s_keys.Select(k => k.PublicKey).ToArray(),
+            ValidatorsCount = ValidatorCount,
+            SeedList = [],
+            MillisecondsPerBlock = MockProtocolSettings.Default.MillisecondsPerBlock,
+            MaxTransactionsPerBlock = MockProtocolSettings.Default.MaxTransactionsPerBlock,
+            MaxValidUntilBlockIncrement = MockProtocolSettings.Default.MaxValidUntilBlockIncrement,
+            MemoryPoolMaxTransactions = MockProtocolSettings.Default.MemoryPoolMaxTransactions,
+            MaxTraceableBlocks = MockProtocolSettings.Default.MaxTraceableBlocks,
+            InitialGasDistribution = MockProtocolSettings.Default.InitialGasDistribution,
+            Hardforks = MockProtocolSettings.Default.Hardforks,
+        };
+        using var chain = new NeoSystem(protocol, new MockMemoryStoreProvider(new MemoryStore()));
+        using ConsensusContext context = new(chain, CreateSettings(), new KeySetSigner(s_keys));
+        context.Reset(0);
+        Assert.AreEqual(1u, context.Block.Index);
+        Assert.AreEqual(ValidatorCount, context.Validators.Length);
+
+        context.TransactionHashes = [];
+        context.Transactions = new Dictionary<UInt256, Transaction>();
+        Assert.IsNotNull(context.EnsureHeader());
+        for (int i = 0; i < ValidatorCount; i++)
+        {
+            context.CommitPayloads[i] = context.CreatePayload(new Commit
+            {
+                BlockIndex = context.Block.Index,
+                ValidatorIndex = (byte)i,
+                ViewNumber = 0,
+                Signature = context.Block.Sign(s_keys.First(k => k.PublicKey.Equals(context.Validators[i])), protocol.Network)
+            });
+        }
+
+        ActivateIara(context, context.Block.Index);
+        Assert.IsTrue(context.UseImplicitBlockWitness, "the hardfork is in force and the switch is on");
+
+        Block block = context.CreateBlock();
+
+        // Whatever form the block took, it is one this node accepts itself.
+        Assert.IsTrue(block.Header.VerifyWitnesses(protocol, context.Snapshot, BlockWitnessGas, capGas: false));
+        if (typeof(NeoToken).GetMethod("GetNextBlockVerificationScript") is null)
+            Assert.AreEqual(ExpectedScript(context).ToHexString(), block.Header.Witness.VerificationScript.Span.ToHexString(), "a library without the rule keeps the script");
+        else
+            Assert.IsTrue(block.Header.Witness.VerificationScript.IsEmpty, "a library with the rule leaves the script out");
+    }
+
     [TestMethod]
     public void Settings_ImplicitBlockWitness_IsOnByDefault()
     {
