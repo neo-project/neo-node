@@ -21,6 +21,9 @@
   <ItemGroup Condition="'$(_InPlugins)' == 'True'">
     <PackageReference Remove="Neo" />
     <ProjectReference Remove="@(ProjectReference)" />
+    <!-- Keep this on the last package that predates the rule. Bumped along with the plugin, this host
+         becomes the same node as the other one: the two builds are compared byte for byte, and the
+         tests that need a node without the rule then report inconclusive instead of failing. -->
     <PackageReference Include="Neo" Version="3.11.3" />
   </ItemGroup>
 

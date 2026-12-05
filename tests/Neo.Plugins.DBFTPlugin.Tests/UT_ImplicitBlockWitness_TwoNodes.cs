@@ -100,7 +100,7 @@ public class UT_ImplicitBlockWitness_TwoNodes
         // Every node holds the chain of the farthest one, across the activation height.
         List<BlockLine> chain = Blocks(relay3);
         foreach (Node node in new[] { producer, relay1, relay2 })
-            AssertHolds(chain, Blocks(node), "a node closer to the producer");
+            AssertHolds(chain, node, "a node closer to the producer");
         uint activation = chain[^1].Scheduled;
         Assert.IsTrue(activation > 0, "the syncing nodes learned the activation height from the chain");
         Assert.IsTrue(chain.Any(b => b.Script) && chain.Any(b => !b.Script), "the chain crosses the activation");
@@ -120,15 +120,20 @@ public class UT_ImplicitBlockWitness_TwoNodes
         Node old = nodes.Start(withoutTheRule!, $"--role syncer --port {oldPort} --seed 127.0.0.1:{producerPort} --target {Target} --timeout 30");
         Assert.IsTrue(old.WaitFor("TIMEOUT", TimeSpan.FromSeconds(90)), $"the node without the rule did not report where it stopped:{Environment.NewLine}{old.Dump()}");
 
-        List<BlockLine> chain = Blocks(producer);
         List<BlockLine> taken = Blocks(old);
+        Assert.IsTrue(taken.Count > 0, $"the node without the rule persisted nothing:{Environment.NewLine}{old.Dump()}");
+        // The producing node goes on producing, and it hands a block to its peers before its own report
+        // loop has printed it: its lines are read once it has reported the height the other node reached.
+        Assert.IsTrue(producer.WaitForBlock(taken[^1].Index, TimeSpan.FromSeconds(60)),
+            $"the producing node did not report block {taken[^1].Index}:{Environment.NewLine}{producer.Dump()}");
+        List<BlockLine> chain = Blocks(producer);
         uint activation = chain[^1].Scheduled;
         Assert.IsTrue(activation > 0, "the producing node scheduled the activation");
 
         // It took everything up to the activation and not one block more.
         Assert.AreEqual(activation - 1, taken[^1].Index, "the last block the node without the rule took");
         Assert.IsTrue(taken.All(b => b.Script), "no block without the script was ever persisted");
-        AssertHolds(taken, chain, "the producing node");
+        AssertHolds(taken, producer, "the producing node");
         Assert.IsTrue(old.Lines.Any(l => l.StartsWith($"TIMEOUT {activation - 1}", StringComparison.Ordinal)), $"the node without the rule is where it stopped:{Environment.NewLine}{old.Dump()}");
     }
 
@@ -150,7 +155,7 @@ public class UT_ImplicitBlockWitness_TwoNodes
         List<BlockLine> taken = Blocks(old);
         Assert.IsTrue(taken.All(b => b.Script), "every block carries its verification script");
         Assert.IsTrue(taken.Any(b => b.Iara), "the chain crossed the activation");
-        AssertHolds(taken, Blocks(producer), "the producing node");
+        AssertHolds(taken, producer, "the producing node");
     }
 
     [TestMethod]
@@ -188,8 +193,8 @@ public class UT_ImplicitBlockWitness_TwoNodes
         // the block at the attacked height included and in the form without the script.
         List<BlockLine> chain = Blocks(liar);
         Assert.AreEqual(LiarHeight, chain[^1].Index, "the liar's chain");
-        AssertHolds(chain, Blocks(victim), "the victim");
-        AssertHolds(chain, Blocks(producer), "the producer");
+        AssertHolds(chain, victim, "the victim");
+        AssertHolds(chain, producer, "the producer");
         uint activation = chain[^1].Scheduled;
         Assert.IsTrue(activation > 0 && activation < LiarHeight, "the attacked height is one where a block leaves its script out");
         Assert.IsFalse(chain.Single(b => b.Index == LiarHeight).Script, "the attacked block itself has no script");
@@ -220,7 +225,7 @@ public class UT_ImplicitBlockWitness_TwoNodes
         Assert.IsFalse(chain[4].Script, "the first block of the new validator leaves its script out");
         Assert.IsTrue(chain.Take(4).All(b => b.Script), "the blocks before the activation carry their script");
         Assert.IsTrue(chain.Skip(4).All(b => !b.Script), "the blocks from the activation on leave it out");
-        AssertHolds(chain, Blocks(producer), "the producing node");
+        AssertHolds(chain, producer, "the producing node");
     }
 
     private static void RequireTheRule()
@@ -250,7 +255,7 @@ public class UT_ImplicitBlockWitness_TwoNodes
             Assert.AreEqual((uint)(i + 1), synced[i].Index, "the syncing node persisted every height in sequence");
 
         // Both nodes hold the same chain.
-        AssertHolds(synced, Blocks(producer), "the producing node");
+        AssertHolds(synced, producer, "the producing node");
         return synced;
     }
 
@@ -284,12 +289,22 @@ public class UT_ImplicitBlockWitness_TwoNodes
 
     private static string Ports(params int[] ports) => string.Join(",", ports.Distinct().OrderBy(p => p));
 
-    /// <summary>Every block of <paramref name="reference"/> is on <paramref name="node"/>, with the same hash.</summary>
-    private static void AssertHolds(List<BlockLine> reference, List<BlockLine> node, string whose)
+    /// <summary>
+    /// Every block of <paramref name="reference"/> is on <paramref name="node"/>, with the same hash. The
+    /// node is asked for the last of them first: a node that is still producing hands a block to its peers
+    /// as soon as it is persisted, which is before its own report loop has printed it, so the lines it has
+    /// printed so far can not be taken for the chain it holds.
+    /// </summary>
+    private static void AssertHolds(List<BlockLine> reference, Node node, string whose)
     {
+        if (reference.Count > 0)
+            Assert.IsTrue(node.WaitForBlock(reference[^1].Index, TimeSpan.FromSeconds(60)),
+                $"{whose} did not report block {reference[^1].Index}:{Environment.NewLine}{node.Dump()}");
+
+        List<BlockLine> held = Blocks(node);
         foreach (BlockLine block in reference)
         {
-            BlockLine? other = node.Find(b => b.Index == block.Index);
+            BlockLine? other = held.Find(b => b.Index == block.Index);
             Assert.IsNotNull(other, $"{whose} does not have block {block.Index}");
             Assert.AreEqual(block.Hash, other!.Hash, $"{whose}, block {block.Index}");
         }
@@ -448,11 +463,20 @@ public class UT_ImplicitBlockWitness_TwoNodes
             while (watch.Elapsed < timeout)
             {
                 if (_lines.Any(l => l.StartsWith(prefix, StringComparison.Ordinal))) return true;
-                if (_process.HasExited) return _lines.Any(l => l.StartsWith(prefix, StringComparison.Ordinal));
+                if (_process.HasExited)
+                {
+                    // The process is gone, but the lines it wrote last are still on their way, and what a
+                    // node says just before it exits is exactly what is being waited for: they are read first.
+                    _process.WaitForExit();
+                    return _lines.Any(l => l.StartsWith(prefix, StringComparison.Ordinal));
+                }
                 Thread.Sleep(100);
             }
             return false;
         }
+
+        /// <summary>Waits until the node has reported the block of <paramref name="index"/>.</summary>
+        public bool WaitForBlock(uint index, TimeSpan timeout) => WaitFor($"BLOCK {index} ", timeout);
 
         public void Stop()
         {
