@@ -1,3 +1,4 @@
+#nullable enable
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Native;
 using System.Collections.Concurrent;
@@ -8,16 +9,21 @@ using System.Net.Sockets;
 namespace Neo.Plugins.DBFTPlugin.Tests;
 
 /// <summary>
-/// Two nodes in two processes, connected over a real TCP connection: one of them produces the
-/// chain with the consensus service of this plugin, the other starts from the genesis block and
-/// syncs it. The activation of <c>Iara</c> is scheduled by a committee transaction inside a block,
-/// so the syncing node only learns the activation height while it is catching up - the case no
+/// Nodes in separate processes, connected over real TCP connections: one of them produces the
+/// chain with the consensus service of this plugin, the others start from the genesis block and
+/// sync it. The activation of <c>Iara</c> is scheduled by a committee transaction inside a block,
+/// so a syncing node only learns the activation height while it is catching up - the case no
 /// other test covers, because every other one writes the record into the genesis state.
 /// </summary>
 [TestClass]
+[DoNotParallelize]
 public class UT_ImplicitBlockWitness_TwoNodes
 {
     private const uint Target = 12;
+
+    private static readonly object s_buildLock = new();
+    private static string? s_host;
+    private static string? s_withoutTheRule;
 
     [TestMethod]
     public void TwoNodes_NoSwitchSet_TakesTheNewFormAtTheActivationHeight()
@@ -53,6 +59,159 @@ public class UT_ImplicitBlockWitness_TwoNodes
         Assert.IsTrue(synced.All(b => b.Script), "every block carries its verification script");
     }
 
+    [TestMethod]
+    public void FourNodes_TheFarthestNodeSyncsThroughTwoRelays()
+    {
+        string host = EnsureHostBuilt();
+        using Nodes nodes = new();
+        int producerPort = FreePort(), relay1Port = FreePort(), relay2Port = FreePort(), relay3Port = FreePort();
+
+        // A line: the producer is only known to the first relay, the first only to the second, and
+        // the second only to the third. Whatever the third node gets has been handed on twice.
+        Node producer = nodes.Start(host, Producer(producerPort));
+        Assert.IsTrue(producer.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the producing node did not start:{Environment.NewLine}{producer.Dump()}");
+        Node relay1 = nodes.Start(host, Syncer(relay1Port, producerPort));
+        Assert.IsTrue(relay1.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the first relay did not start:{Environment.NewLine}{relay1.Dump()}");
+        Node relay2 = nodes.Start(host, Syncer(relay2Port, relay1Port));
+        Assert.IsTrue(relay2.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the second relay did not start:{Environment.NewLine}{relay2.Dump()}");
+        Node relay3 = nodes.Start(host, Syncer(relay3Port, relay2Port));
+        Assert.IsTrue(relay3.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the third node did not start:{Environment.NewLine}{relay3.Dump()}");
+
+        foreach (Node node in new[] { relay1, relay2, relay3 })
+            Assert.IsTrue(node.WaitFor("DONE", TimeSpan.FromSeconds(240)), $"a syncing node did not reach the target:{Environment.NewLine}{node.Dump()}");
+
+        // The topology held for the whole run: nobody skipped a hop and talked to the producer directly.
+        Assert.AreEqual(Ports(producerPort, relay2Port), Peers(relay1), "the peers of the first relay");
+        Assert.AreEqual(Ports(relay1Port, relay3Port), Peers(relay2), "the peers of the second relay");
+        Assert.AreEqual(Ports(relay2Port), Peers(relay3), "the peers of the third node");
+        Assert.AreEqual(Ports(relay1Port), Peers(producer), "the peers of the producer");
+
+        // Every node holds the chain of the farthest one, across the activation height.
+        List<BlockLine> chain = Blocks(relay3);
+        foreach (Node node in new[] { producer, relay1, relay2 })
+            AssertHolds(chain, Blocks(node), "a node closer to the producer");
+        uint activation = chain[^1].Scheduled;
+        Assert.IsTrue(activation > 0, "the syncing nodes learned the activation height from the chain");
+        Assert.IsTrue(chain.Any(b => b.Script) && chain.Any(b => !b.Script), "the chain crosses the activation");
+    }
+
+    [TestMethod]
+    public void TwoNodes_NodeWithoutTheRule_StopsAtTheFirstBlockWithoutTheScript()
+    {
+        string host = EnsureHostBuilt();
+        string? withoutTheRule = BuildHostWithoutTheRule();
+
+        using Nodes nodes = new();
+        int producerPort = FreePort(), oldPort = FreePort();
+        Node producer = nodes.Start(host, Producer(producerPort));
+        Assert.IsTrue(producer.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the producing node did not start:{Environment.NewLine}{producer.Dump()}");
+        // A node that runs the Neo library as shipped: it has the hardfork, not the rule that comes with it.
+        Node old = nodes.Start(withoutTheRule!, $"--role syncer --port {oldPort} --seed 127.0.0.1:{producerPort} --target {Target} --timeout 30");
+        Assert.IsTrue(old.WaitFor("TIMEOUT", TimeSpan.FromSeconds(90)), $"the node without the rule did not report where it stopped:{Environment.NewLine}{old.Dump()}");
+
+        List<BlockLine> chain = Blocks(producer);
+        List<BlockLine> taken = Blocks(old);
+        uint activation = chain[^1].Scheduled;
+        Assert.IsTrue(activation > 0, "the producing node scheduled the activation");
+
+        // It took everything up to the activation and not one block more.
+        Assert.AreEqual(activation - 1, taken[^1].Index, "the last block the node without the rule took");
+        Assert.IsTrue(taken.All(b => b.Script), "no block without the script was ever persisted");
+        AssertHolds(taken, chain, "the producing node");
+        Assert.IsTrue(old.Lines.Any(l => l.StartsWith($"TIMEOUT {activation - 1}", StringComparison.Ordinal)), $"the node without the rule is where it stopped:{Environment.NewLine}{old.Dump()}");
+    }
+
+    [TestMethod]
+    public void TwoNodes_RolledBackForm_StillSyncsOnANodeWithoutTheRule()
+    {
+        string host = EnsureHostBuilt();
+        string? withoutTheRule = BuildHostWithoutTheRule();
+
+        using Nodes nodes = new();
+        int producerPort = FreePort(), oldPort = FreePort();
+        Node producer = nodes.Start(host, Producer(producerPort) + " --explicit-witness");
+        Assert.IsTrue(producer.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the producing node did not start:{Environment.NewLine}{producer.Dump()}");
+        Node old = nodes.Start(withoutTheRule!, $"--role syncer --port {oldPort} --seed 127.0.0.1:{producerPort} --target {Target} --timeout 120");
+        Assert.IsTrue(old.WaitFor("DONE", TimeSpan.FromSeconds(240)), $"the node without the rule did not sync the rolled-back chain:{Environment.NewLine}{old.Dump()}");
+
+        // The rollback form is the one a node without the rule can follow: with the switch off the
+        // producing node is back to the blocks every node takes.
+        List<BlockLine> taken = Blocks(old);
+        Assert.IsTrue(taken.All(b => b.Script), "every block carries its verification script");
+        Assert.IsTrue(taken.Any(b => b.Iara), "the chain crossed the activation");
+        AssertHolds(taken, Blocks(producer), "the producing node");
+    }
+
+    [TestMethod]
+    [DataRow("outsider")]
+    [DataRow("replay")]
+    [DataRow("none")]
+    public void LiarPeer_AForgedScriptlessHeaderIsNotTakenForTheRealOne(string attack)
+    {
+        string host = EnsureHostBuilt();
+        const uint LiarHeight = 13;
+        using Nodes nodes = new();
+        int producerPort = FreePort(), liarPort = FreePort(), liarServe = FreePort(), victimPort = FreePort();
+
+        Node producer = nodes.Start(host, Producer(producerPort));
+        Assert.IsTrue(producer.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the producing node did not start:{Environment.NewLine}{producer.Dump()}");
+        // The liar holds the honest chain and is the only peer the victim ever connects to.
+        Node liar = nodes.Start(host,
+            $"--role liar --port {liarPort} --seed 127.0.0.1:{producerPort} --target {LiarHeight} --serve {liarServe} --attack {attack} --attack-height {LiarHeight} --timeout 150");
+        Assert.IsTrue(liar.WaitFor("SERVING", TimeSpan.FromSeconds(120)), $"the liar did not get the chain:{Environment.NewLine}{liar.Dump()}");
+
+        Node victim = nodes.Start(host, Syncer(victimPort, liarServe, LiarHeight, 120));
+        Assert.IsTrue(victim.WaitFor("DONE", TimeSpan.FromSeconds(240)), $"the victim did not reach the target:{Environment.NewLine}VICTIM{Environment.NewLine}{victim.Dump()}{Environment.NewLine}LIAR{Environment.NewLine}{liar.Dump()}");
+
+        // The victim never reached the producer or the liar's own node: the liar's socket is all it talked to.
+        string talkedTo = Peers(victim);
+        Assert.IsFalse(talkedTo.Split(',', StringSplitOptions.RemoveEmptyEntries).Contains(producerPort.ToString()), $"the victim reached the producer:{Environment.NewLine}{victim.Dump()}");
+        Assert.IsFalse(talkedTo.Split(',', StringSplitOptions.RemoveEmptyEntries).Contains(liarPort.ToString()), $"the victim reached the liar's node:{Environment.NewLine}{victim.Dump()}");
+        if (attack != "none")
+        {
+            Assert.IsTrue(liar.Lines.Any(l => l.StartsWith($"FORGED {attack} {LiarHeight} ", StringComparison.Ordinal)), $"the liar handed out a forged header:{Environment.NewLine}{liar.Dump()}");
+        }
+        Assert.IsTrue(liar.Lines.Any(l => l.StartsWith($"PUSHED {LiarHeight} ", StringComparison.Ordinal)), $"the liar announced the honest block:{Environment.NewLine}{liar.Dump()}");
+
+        // The victim ends on the honest chain, the one the producer made and the liar holds, with
+        // the block at the attacked height included and in the form without the script.
+        List<BlockLine> chain = Blocks(liar);
+        Assert.AreEqual(LiarHeight, chain[^1].Index, "the liar's chain");
+        AssertHolds(chain, Blocks(victim), "the victim");
+        AssertHolds(chain, Blocks(producer), "the producer");
+        uint activation = chain[^1].Scheduled;
+        Assert.IsTrue(activation > 0 && activation < LiarHeight, "the attacked height is one where a block leaves its script out");
+        Assert.IsFalse(chain.Single(b => b.Index == LiarHeight).Script, "the attacked block itself has no script");
+    }
+
+    [TestMethod]
+    public void TwoNodes_Election_HandoverOfTheValidatorSeatAcrossTheActivation()
+    {
+        string host = EnsureHostBuilt();
+        using Nodes nodes = new();
+        int producerPort = FreePort(), syncerPort = FreePort();
+        Node producer = nodes.Start(host, Producer(producerPort) + " --election");
+        Assert.IsTrue(producer.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the producing node did not start:{Environment.NewLine}{producer.Dump()}");
+        Node syncer = nodes.Start(host, Syncer(syncerPort, producerPort));
+        Assert.IsTrue(syncer.WaitFor("DONE", TimeSpan.FromSeconds(240)), $"the syncing node did not reach the target:{Environment.NewLine}{syncer.Dump()}");
+        Assert.IsTrue(producer.WaitFor("VOTED", TimeSpan.FromSeconds(30)), $"the vote was not sent:{Environment.NewLine}{producer.Dump()}");
+
+        List<BlockLine> chain = Blocks(syncer);
+        uint activation = chain[^1].Scheduled;
+        Assert.AreEqual(5u, activation, "the hardfork is scheduled in block 1 and takes effect four blocks later");
+        // The committee has two seats, so the election is held when block 4 is persisted. Block 4 is
+        // the last of its epoch: its NextConsensus already names the validator that was voted in, and
+        // from block 5 on that key signs. Block 5 is also the first block without its script.
+        Assert.AreEqual(chain[0].Next, chain[1].Next, "blocks 1 and 2 point at the same validator");
+        Assert.AreEqual(chain[1].Next, chain[2].Next, "blocks 2 and 3 point at the same validator");
+        Assert.AreNotEqual(chain[2].Next, chain[3].Next, "block 4 names the next validator");
+        Assert.IsTrue(chain.Skip(3).All(b => b.Next == chain[3].Next), "every block from 4 on names the validator that was voted in");
+        Assert.IsFalse(chain[4].Script, "the first block of the new validator leaves its script out");
+        Assert.IsTrue(chain.Take(4).All(b => b.Script), "the blocks before the activation carry their script");
+        Assert.IsTrue(chain.Skip(4).All(b => !b.Script), "the blocks from the activation on leave it out");
+        AssertHolds(chain, Blocks(producer), "the producing node");
+    }
+
     private static void RequireTheRule()
     {
         if (typeof(NeoToken).GetMethod("GetNextBlockVerificationScript") is null)
@@ -62,63 +221,131 @@ public class UT_ImplicitBlockWitness_TwoNodes
     /// <summary>Runs the producing node and a node syncing from genesis; returns what the latter persisted.</summary>
     private static List<BlockLine> RunTwoNodes(bool explicitWitness)
     {
-        RequireTheRule();
-        string root = RepoRoot();
-        string project = Path.Combine(root, "tests", "Neo.Plugins.DBFTPlugin.NodeHost", "Neo.Plugins.DBFTPlugin.NodeHost.csproj");
-        string host = Path.Combine(root, "tests", "Neo.Plugins.DBFTPlugin.NodeHost", "bin", "Debug", "net10.0", "Neo.Plugins.DBFTPlugin.NodeHost.dll");
-
-        (int code, string output) = Run("dotnet", $"build \"{project}\" -c Debug -nologo -v q", root);
-        Assert.AreEqual(0, code, $"the node host did not build (exit {code}):{Environment.NewLine}{output}");
-
+        string host = EnsureHostBuilt();
+        using Nodes nodes = new();
         int producerPort = FreePort(), syncerPort = FreePort();
-        using Node producer = new(host,
-            $"--role producer --port {producerPort} --target 1000000 --timeout 600 --delay 4{(explicitWitness ? " --explicit-witness" : "")}", root);
-        try
-        {
-            Assert.IsTrue(producer.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the producing node did not start:{Environment.NewLine}{producer.Dump()}");
-            // Nothing is scheduled in the genesis block: the activation height comes from a block.
-            Assert.AreEqual(0u, Scheduled(producer), "the producing node starts without a scheduled activation");
+        Node producer = nodes.Start(host, Producer(producerPort) + (explicitWitness ? " --explicit-witness" : ""));
+        Assert.IsTrue(producer.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the producing node did not start:{Environment.NewLine}{producer.Dump()}");
+        // Nothing is scheduled in the genesis block: the activation height comes from a block.
+        Assert.AreEqual(0u, Scheduled(producer), "the producing node starts without a scheduled activation");
 
-            using Node syncer = new(host, $"--role syncer --port {syncerPort} --seed 127.0.0.1:{producerPort} --target {Target} --timeout 180", root);
-            Assert.IsTrue(syncer.WaitFor("DONE", TimeSpan.FromSeconds(240)), $"the syncing node did not reach the target:{Environment.NewLine}{syncer.Dump()}");
-            Assert.AreEqual(0u, Scheduled(syncer), "the syncing node starts without a scheduled activation");
+        Node syncer = nodes.Start(host, Syncer(syncerPort, producerPort, Target, 180));
+        Assert.IsTrue(syncer.WaitFor("DONE", TimeSpan.FromSeconds(240)), $"the syncing node did not reach the target:{Environment.NewLine}{syncer.Dump()}");
+        Assert.AreEqual(0u, Scheduled(syncer), "the syncing node starts without a scheduled activation");
 
-            List<BlockLine> synced = Blocks(syncer);
-            List<BlockLine> produced = Blocks(producer);
-            Assert.IsTrue(synced.Count >= Target, $"the syncing node persisted {synced.Count} blocks");
-            for (int i = 0; i < synced.Count; i++)
-                Assert.AreEqual((uint)(i + 1), synced[i].Index, "the syncing node persisted every height in sequence");
+        List<BlockLine> synced = Blocks(syncer);
+        Assert.IsTrue(synced.Count >= Target, $"the syncing node persisted {synced.Count} blocks");
+        for (int i = 0; i < synced.Count; i++)
+            Assert.AreEqual((uint)(i + 1), synced[i].Index, "the syncing node persisted every height in sequence");
 
-            // Both nodes hold the same chain.
-            foreach (BlockLine block in synced)
-            {
-                BlockLine? other = produced.Find(b => b.Index == block.Index);
-                Assert.IsNotNull(other, $"the producing node has block {block.Index}");
-                Assert.AreEqual(other!.Hash, block.Hash, $"block {block.Index}");
-            }
-            return synced;
-        }
-        finally
-        {
-            producer.Stop();
-        }
+        // Both nodes hold the same chain.
+        AssertHolds(synced, Blocks(producer), "the producing node");
+        return synced;
     }
 
-    private sealed record BlockLine(uint Index, string Hash, bool Script, bool Iara, uint Scheduled);
+    private static string Producer(int port) =>
+        $"--role producer --port {port} --target 1000000 --timeout 600 --delay 4";
+
+    private static string Syncer(int port, int seed, uint target = Target, int timeout = 180) =>
+        $"--role syncer --port {port} --seed 127.0.0.1:{seed} --target {target} --timeout {timeout}";
+
+    private sealed record BlockLine(uint Index, string Hash, bool Script, bool Iara, uint Scheduled, string Next);
 
     private static List<BlockLine> Blocks(Node node) =>
         [.. node.Lines.Where(l => l.StartsWith("BLOCK ", StringComparison.Ordinal)).Select(l =>
         {
             string[] parts = l.Split(' ');
             return new BlockLine(uint.Parse(parts[1]), parts[2], parts[3] == "script=1", parts[4] == "iara=1",
-                uint.Parse(parts[5]["scheduled=".Length..]));
+                uint.Parse(parts[5]["scheduled=".Length..]), parts[6]["next=".Length..]);
         })];
+
+    /// <summary>Every port a node was ever connected to, as one sorted list.</summary>
+    private static string Peers(Node node)
+    {
+        IEnumerable<int> ports = node.Lines
+            .Where(l => l.StartsWith("PEERS [", StringComparison.Ordinal))
+            .SelectMany(l => l["PEERS [".Length..].TrimEnd(']').Split(',', StringSplitOptions.RemoveEmptyEntries))
+            .Select(int.Parse)
+            // A peer that has not said which port it listens on yet counts as none.
+            .Where(p => p > 0);
+        return Ports([.. ports]);
+    }
+
+    private static string Ports(params int[] ports) => string.Join(",", ports.Distinct().OrderBy(p => p));
+
+    /// <summary>Every block of <paramref name="reference"/> is on <paramref name="node"/>, with the same hash.</summary>
+    private static void AssertHolds(List<BlockLine> reference, List<BlockLine> node, string whose)
+    {
+        foreach (BlockLine block in reference)
+        {
+            BlockLine? other = node.Find(b => b.Index == block.Index);
+            Assert.IsNotNull(other, $"{whose} does not have block {block.Index}");
+            Assert.AreEqual(block.Hash, other!.Hash, $"{whose}, block {block.Index}");
+        }
+    }
 
     private static uint Scheduled(Node node)
     {
         string? line = node.Lines.FirstOrDefault(l => l.StartsWith("GENESIS-SCHEDULED ", StringComparison.Ordinal));
         Assert.IsNotNull(line, $"the node did not report the state of its genesis block:{Environment.NewLine}{node.Dump()}");
         return uint.Parse(line!["GENESIS-SCHEDULED ".Length..]);
+    }
+
+    /// <summary>Builds the node host once for all the tests, against the library the tests run on.</summary>
+    private static string EnsureHostBuilt()
+    {
+        RequireTheRule();
+        lock (s_buildLock)
+        {
+            if (s_host is not null) return s_host;
+            string root = RepoRoot();
+            string project = Path.Combine(root, "tests", "Neo.Plugins.DBFTPlugin.NodeHost", "Neo.Plugins.DBFTPlugin.NodeHost.csproj");
+            string host = Path.Combine(root, "tests", "Neo.Plugins.DBFTPlugin.NodeHost", "bin", "Debug", "net10.0", "Neo.Plugins.DBFTPlugin.NodeHost.dll");
+
+            (int code, string output) = Run("dotnet", $"build \"{project}\" -c Debug -nologo -v q", root);
+            Assert.AreEqual(0, code, $"the node host did not build (exit {code}):{Environment.NewLine}{output}");
+            s_host = host;
+            return host;
+        }
+    }
+
+    /// <summary>
+    /// Builds the node host a second time, against the Neo package as shipped, into its own
+    /// directories: a node that has not upgraded to the rule. Returns <see langword="null"/> when
+    /// the library the tests run on is that package, because then the two builds are the same node.
+    /// </summary>
+    private static string? BuildHostWithoutTheRule()
+    {
+        lock (s_buildLock)
+        {
+            if (s_withoutTheRule is not null) return s_withoutTheRule;
+            s_withoutTheRule = BuildWithoutTheRule();
+            return s_withoutTheRule;
+        }
+    }
+
+    private static string? BuildWithoutTheRule()
+    {
+        string root = RepoRoot();
+        string folder = Path.Combine(root, "tests", "Neo.Plugins.DBFTPlugin.NodeHost");
+        string host = Path.Combine(folder, "bin", "WithoutTheRule", "net10.0", "Neo.Plugins.DBFTPlugin.NodeHost.dll");
+
+        (int code, string output) = Run("dotnet",
+            $"build \"{Path.Combine(folder, "Neo.Plugins.DBFTPlugin.NodeHost.csproj")}\" -c Debug -nologo -v q" +
+            $" -p:DirectoryBuildPropsPath=\"{Path.Combine(folder, "WithoutTheRule.Directory.Build.props")}\"" +
+            " -p:BaseIntermediateOutputPath=obj/WithoutTheRule/" +
+            $" -o \"{Path.Combine(folder, "bin", "WithoutTheRule", "net10.0")}\"", root);
+        Assert.AreEqual(0, code, $"the node host without the rule did not build (exit {code}):{Environment.NewLine}{output}");
+
+        // The library is what tells the two nodes apart. Same bytes, same node, nothing to compare.
+        string shipped = Path.Combine(folder, "bin", "WithoutTheRule", "net10.0", "Neo.dll");
+        string upgraded = Path.Combine(folder, "bin", "Debug", "net10.0", "Neo.dll");
+        if (File.Exists(shipped) && File.Exists(upgraded) && File.ReadAllBytes(shipped).AsSpan().SequenceEqual(File.ReadAllBytes(upgraded)))
+        {
+            Assert.Inconclusive("The Neo library this test runs on is the shipped package, so a node without the rule cannot be told from one with it.");
+            return null;
+        }
+        return host;
     }
 
     private static string RepoRoot()
@@ -159,6 +386,24 @@ public class UT_ImplicitBlockWitness_TwoNodes
             process.WaitForExit();
         }
         return (process.ExitCode, stdout.Result + stderr.Result);
+    }
+
+    /// <summary>The nodes of one test, all of them stopped when the test is over.</summary>
+    private sealed class Nodes : IDisposable
+    {
+        private readonly ConcurrentQueue<Node> _nodes = new();
+
+        public Node Start(string host, string arguments)
+        {
+            Node node = new(host, arguments, RepoRoot());
+            _nodes.Enqueue(node);
+            return node;
+        }
+
+        public void Dispose()
+        {
+            foreach (Node node in _nodes) node.Dispose();
+        }
     }
 
     /// <summary>A node host process, with everything it printed collected.</summary>
