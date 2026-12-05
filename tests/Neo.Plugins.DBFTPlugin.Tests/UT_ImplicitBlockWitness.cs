@@ -1,19 +1,20 @@
 // Copyright (C) 2015-2026 The Neo Project.
 //
 // UT_ImplicitBlockWitness.cs file belongs to the neo project and is free
-// software distributed under the MIT license, see the accompanying
-// LICENSE file in the main directory of the repository or
-// http://www.opensource.org/licenses/mit-license.php for more details.
+// software distributed under the MIT software license, see the
+// accompanying file LICENSE in the main directory of the
+// repository or http://www.opensource.org/licenses/mit-license.php
+// for more details.
 //
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
 using Akka.TestKit.MsTest;
 using Microsoft.Extensions.Configuration;
+using Neo.Cryptography;
 using Neo.Cryptography.ECC;
 using Neo.Extensions;
 using Neo.IO;
-using Neo.Cryptography;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Persistence.Providers;
@@ -26,8 +27,8 @@ using Neo.VM;
 using Neo.VM.Types;
 using Neo.Wallets;
 using System.Numerics;
-using System.Text.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
 using ECPoint = Neo.Cryptography.ECC.ECPoint;
 
 namespace Neo.Plugins.DBFTPlugin.Tests;
@@ -160,8 +161,13 @@ public class UT_ImplicitBlockWitness : TestKit
             {
                 Header = new Header
                 {
-                    PrevHash = template.PrevHash, MerkleRoot = MerkleTree.ComputeRoot([]), Timestamp = template.Timestamp,
-                    Index = template.Index, PrimaryIndex = template.PrimaryIndex, NextConsensus = template.NextConsensus, Witness = Witness.Empty
+                    PrevHash = template.PrevHash,
+                    MerkleRoot = MerkleTree.ComputeRoot([]),
+                    Timestamp = template.Timestamp,
+                    Index = template.Index,
+                    PrimaryIndex = template.PrimaryIndex,
+                    NextConsensus = template.NextConsensus,
+                    Witness = Witness.Empty
                 },
                 Transactions = []
             };
