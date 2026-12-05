@@ -27,7 +27,10 @@ public class DbftSettings : IPluginSettings
     /// Whether the blocks this node produces leave the verification script out of the block witness,
     /// which is allowed once the chain activated the <c>Iara</c> hardfork. The node then takes the
     /// script from the validator set kept by the NEO native contract instead of from the block.
-    /// Switch it off to go back to carrying the script, without any change on chain.
+    /// It is on by default: from the activation height on, the blocks this node produces take the
+    /// new form without an operator doing anything, as with every hardfork. A node sends a block in
+    /// that form only when its own core library accepts it, and carries the script otherwise.
+    /// Switch it off to roll back to carrying the script, without any change on chain.
     /// </summary>
     public bool ImplicitBlockWitness { get; }
 

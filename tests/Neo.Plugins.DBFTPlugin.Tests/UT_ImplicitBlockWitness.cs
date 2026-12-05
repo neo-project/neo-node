@@ -26,6 +26,7 @@ using Neo.VM;
 using Neo.VM.Types;
 using Neo.Wallets;
 using System.Numerics;
+using System.Text.Json;
 using System.Security.Cryptography;
 using ECPoint = Neo.Cryptography.ECC.ECPoint;
 
@@ -339,8 +340,10 @@ public class UT_ImplicitBlockWitness : TestKit
     }
 
     [TestMethod]
-    public void Settings_ImplicitBlockWitness_FollowsTheHardforkByDefault()
+    public void Settings_ImplicitBlockWitness_IsOnByDefault()
     {
+        // From the activation height on the blocks take the new form without an operator doing
+        // anything, as with every hardfork. Only a node that verifies the rule sends such a block.
         Assert.IsTrue(new DbftSettings().ImplicitBlockWitness);
         Assert.IsTrue(CreateSettings(implicitBlockWitness: true).ImplicitBlockWitness);
         Assert.IsFalse(CreateSettings(implicitBlockWitness: false).ImplicitBlockWitness);
@@ -348,7 +351,20 @@ public class UT_ImplicitBlockWitness : TestKit
         IConfigurationRoot config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string> { ["PluginConfiguration:IgnoreRecoveryLogs"] = "true" })
             .Build();
-        Assert.IsTrue(new DbftSettings(config.GetSection("PluginConfiguration")).ImplicitBlockWitness);
+        Assert.IsTrue(new DbftSettings(config.GetSection("PluginConfiguration")).ImplicitBlockWitness, "the key is absent");
+    }
+
+    [TestMethod]
+    public void Settings_ShippedConfiguration_TurnsImplicitBlockWitnessOn()
+    {
+        DirectoryInfo? dir = new(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "neo-node.sln")))
+            dir = dir.Parent;
+        Assert.IsNotNull(dir, "the root of the repository was not found");
+
+        using JsonDocument shipped = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir!.FullName, "plugins", "DBFTPlugin", "DBFTPlugin.json")));
+        if (shipped.RootElement.GetProperty("PluginConfiguration").TryGetProperty("ImplicitBlockWitness", out JsonElement value))
+            Assert.AreEqual(JsonValueKind.True, value.ValueKind, "the shipped configuration turns the switch off");
     }
 
     /// <summary>

@@ -20,20 +20,59 @@ public class UT_ImplicitBlockWitness_TwoNodes
     private const uint Target = 12;
 
     [TestMethod]
-    public void TwoNodes_SyncerFromGenesis_CarriesTheChainAcrossTheActivationHeight()
+    public void TwoNodes_NoSwitchSet_TakesTheNewFormAtTheActivationHeight()
+    {
+        // The host sets no switch: this is the default an operator gets after upgrading.
+        List<BlockLine> synced = RunTwoNodes(explicitWitness: false);
+
+        // The activation height is the one the committee scheduled inside a block, and the
+        // syncing node read it from that block.
+        uint activation = synced[^1].Scheduled;
+        Assert.IsTrue(activation > 0, "the syncing node learned the activation height from the chain");
+        foreach (BlockLine block in synced)
+        {
+            Assert.AreEqual(activation, block.Scheduled, $"scheduled at {block.Index}");
+            Assert.AreEqual(block.Index >= activation, block.Iara, $"the rule in force at {block.Index}");
+            // The rule takes effect at once: the first block at the activation height already leaves the script out.
+            Assert.AreEqual(block.Index >= activation, !block.Script, $"the witness of {block.Index}");
+        }
+        Assert.IsTrue(synced.Any(b => b.Script), "the blocks before the activation carry a verification script");
+        Assert.IsTrue(synced.Any(b => !b.Script), "the blocks from the activation on leave it out");
+    }
+
+    [TestMethod]
+    public void TwoNodes_SwitchedOffToRollBack_ProducesExplicitBlocksAcrossTheActivation()
+    {
+        List<BlockLine> synced = RunTwoNodes(explicitWitness: true);
+
+        uint activation = synced[^1].Scheduled;
+        Assert.IsTrue(activation > 0, "the syncing node learned the activation height from the chain");
+        Assert.IsTrue(synced.Any(b => b.Iara), "the chain crossed the activation");
+        // Rolling back needs no change on chain: with the switch off every block keeps carrying its
+        // script, and the node that verifies by the rule still accepts each one.
+        Assert.IsTrue(synced.All(b => b.Script), "every block carries its verification script");
+    }
+
+    private static void RequireTheRule()
     {
         if (typeof(NeoToken).GetMethod("GetNextBlockVerificationScript") is null)
             Assert.Inconclusive("The Neo library this test runs on predates the rule for a block witness without a verification script.");
+    }
 
+    /// <summary>Runs the producing node and a node syncing from genesis; returns what the latter persisted.</summary>
+    private static List<BlockLine> RunTwoNodes(bool explicitWitness)
+    {
+        RequireTheRule();
         string root = RepoRoot();
         string project = Path.Combine(root, "tests", "Neo.Plugins.DBFTPlugin.NodeHost", "Neo.Plugins.DBFTPlugin.NodeHost.csproj");
         string host = Path.Combine(root, "tests", "Neo.Plugins.DBFTPlugin.NodeHost", "bin", "Debug", "net10.0", "Neo.Plugins.DBFTPlugin.NodeHost.dll");
 
         (int code, string output) = Run("dotnet", $"build \"{project}\" -c Debug -nologo -v q", root);
-        Assert.AreEqual(0, code, $"the node host did not build:{Environment.NewLine}{output}");
+        Assert.AreEqual(0, code, $"the node host did not build (exit {code}):{Environment.NewLine}{output}");
 
         int producerPort = FreePort(), syncerPort = FreePort();
-        using Node producer = new(host, $"--role producer --port {producerPort} --target 1000000 --timeout 600 --delay 4", root);
+        using Node producer = new(host,
+            $"--role producer --port {producerPort} --target 1000000 --timeout 600 --delay 4{(explicitWitness ? " --explicit-witness" : "")}", root);
         try
         {
             Assert.IsTrue(producer.WaitFor("READY", TimeSpan.FromSeconds(60)), $"the producing node did not start:{Environment.NewLine}{producer.Dump()}");
@@ -50,19 +89,6 @@ public class UT_ImplicitBlockWitness_TwoNodes
             for (int i = 0; i < synced.Count; i++)
                 Assert.AreEqual((uint)(i + 1), synced[i].Index, "the syncing node persisted every height in sequence");
 
-            // The activation height is the one the committee scheduled inside a block, and the
-            // syncing node read it from that block.
-            uint activation = synced[^1].Scheduled;
-            Assert.IsTrue(activation > 0, "the syncing node learned the activation height from the chain");
-            foreach (BlockLine block in synced)
-            {
-                Assert.AreEqual(activation, block.Scheduled, $"scheduled at {block.Index}");
-                Assert.AreEqual(block.Index >= activation, block.Iara, $"the rule in force at {block.Index}");
-                Assert.AreEqual(block.Index >= activation, !block.Script, $"the witness of {block.Index}");
-            }
-            Assert.IsTrue(synced.Any(b => b.Script), "the blocks before the activation carry a verification script");
-            Assert.IsTrue(synced.Any(b => !b.Script), "the blocks from the activation on leave it out");
-
             // Both nodes hold the same chain.
             foreach (BlockLine block in synced)
             {
@@ -70,6 +96,7 @@ public class UT_ImplicitBlockWitness_TwoNodes
                 Assert.IsNotNull(other, $"the producing node has block {block.Index}");
                 Assert.AreEqual(other!.Hash, block.Hash, $"block {block.Index}");
             }
+            return synced;
         }
         finally
         {
@@ -121,9 +148,17 @@ public class UT_ImplicitBlockWitness_TwoNodes
             RedirectStandardError = true,
             UseShellExecute = false,
         })!;
-        string output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        return (process.ExitCode, output);
+        // Both pipes are drained at the same time. Reading one to the end before touching the other
+        // deadlocks as soon as the child fills the pipe nobody reads: it blocks on the write, never
+        // closes the pipe being read, and the test waits forever on a process that is idle.
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(180_000))
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit();
+        }
+        return (process.ExitCode, stdout.Result + stderr.Result);
     }
 
     /// <summary>A node host process, with everything it printed collected.</summary>

@@ -80,10 +80,12 @@ internal static class Program
             // its own that calls Policy. Nothing is written into the state of the genesis block, so a
             // node that syncs later only learns the activation height from the block that carries it.
             system.Blockchain.Tell(ScheduleHardfork(system, protocol, validator, delay));
-            IConfigurationRoot config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
-            {
-                ["PluginConfiguration:IgnoreRecoveryLogs"] = "true"
-            }).Build();
+            // The switch is on by default, so the producing node sets nothing unless the caller asks
+            // for the rollback form with --explicit-witness.
+            Dictionary<string, string> plugin = new() { ["PluginConfiguration:IgnoreRecoveryLogs"] = "true" };
+            if (args.Contains("--explicit-witness", StringComparer.Ordinal))
+                plugin["PluginConfiguration:ImplicitBlockWitness"] = "false";
+            IConfigurationRoot config = new ConfigurationBuilder().AddInMemoryCollection(plugin).Build();
             IActorRef consensus = system.ActorSystem.ActorOf(
                 ConsensusService.Props(system, new DbftSettings(config.GetSection("PluginConfiguration")), new NodeSigner(validator)),
                 "consensus");
