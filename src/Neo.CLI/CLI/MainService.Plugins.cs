@@ -181,7 +181,8 @@ partial class MainService
     [ConsoleCommand("uninstall", Category = "Plugin Commands")]
     private void OnUnInstallCommand(string pluginName)
     {
-        if (!PluginExists(pluginName))
+        var plugin = Plugin.Plugins.FirstOrDefault(p => p.Name.Equals(pluginName, StringComparison.InvariantCultureIgnoreCase));
+        if (plugin is null)
         {
             ConsoleHelper.Error("Plugin not found");
             return;
@@ -191,7 +192,7 @@ partial class MainService
         {
             try
             {
-                using var reader = File.OpenRead($"Plugins/{p.Name}/config.json");
+                using var reader = File.OpenRead(p.ConfigFile);
                 if (new ConfigurationBuilder()
                     .AddJsonStream(reader)
                     .Build()
@@ -212,9 +213,13 @@ partial class MainService
         }
         try
         {
-            Directory.Delete($"Plugins/{pluginName}", true);
+            Directory.Delete(plugin.RootPath, true);
         }
-        catch (IOException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ConsoleHelper.Error($"Failed to uninstall {plugin.Name}: {ex.Message}");
+            return;
+        }
         ConsoleHelper.Info("", "Uninstall successful, please restart neo-cli.");
     }
 
