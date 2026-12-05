@@ -5,6 +5,7 @@
     "AutoStart": true,
     "MaxBlockSize": 2097152,
     "MaxBlockSystemFee": 2000000000,
-    "UnhandledExceptionPolicy": "StopNode"
+    "UnhandledExceptionPolicy": "StopNode",
+    "ImplicitBlockWitness": true
   }
 }

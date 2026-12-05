@@ -142,6 +142,28 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         }
     }
 
+    /// <summary>
+    /// Whether the block being produced leaves the verification script out of its witness. That needs
+    /// the local switch to be on and the <see cref="Hardfork.HF_Iara"/> rule to be in force at the
+    /// height of the block, as recorded in the state of the parent block: from then on a block witness
+    /// without a script is verified with the script built from the validators of the NEO native
+    /// contract, so the script no longer has to travel in the block.
+    /// </summary>
+    public bool UseImplicitBlockWitness => dbftSettings.ImplicitBlockWitness
+        && PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, Block.Index);
+
+    /// <summary>
+    /// Verifies the witness of <paramref name="block"/> the way this node verifies the witness of a
+    /// block it receives, against the state of the parent block. It is the check the producer runs
+    /// before it sends a block: a form that the node itself would not accept is never sent.
+    /// </summary>
+    /// <param name="block">The block whose witness is checked.</param>
+    /// <returns><see langword="true"/> if the node accepts the witness; otherwise, <see langword="false"/>.</returns>
+    private bool IsWitnessAccepted(Block block)
+    {
+        return block.Header.VerifyWitnesses(neoSystem.Settings, Snapshot, 3_00000000L, capGas: false);
+    }
+
     public Block CreateBlock()
     {
         EnsureHeader();
@@ -155,7 +177,36 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         }
         Block.Header.Witness = sc.GetWitnesses()[0];
         Block.Transactions = TransactionHashes.Select(p => Transactions[p]).ToArray();
+        if (UseImplicitBlockWitness) Block.Header.Witness = WithoutVerificationScript(Block);
         return Block;
+    }
+
+    /// <summary>
+    /// Takes the verification script out of the witness of <paramref name="block"/> and checks the
+    /// result with <see cref="IsWitnessAccepted"/>. The signatures are kept exactly as they are, and
+    /// as the block hash does not cover the witness, the result is the same block in another form.
+    /// </summary>
+    /// <returns>The witness without the script, or the witness of <paramref name="block"/> unchanged
+    /// when this node does not accept the block in that form.</returns>
+    private Witness WithoutVerificationScript(Block block)
+    {
+        Witness explicitWitness = block.Header.Witness;
+        Witness implicitWitness = new()
+        {
+            InvocationScript = explicitWitness.InvocationScript,
+            VerificationScript = ReadOnlyMemory<byte>.Empty
+        };
+        block.Header.Witness = implicitWitness;
+        if (IsWitnessAccepted(block))
+        {
+            DBFTPlugin.PluginLogger?.Information("Block {Index}: sent without the verification script, it is taken from the state instead", block.Index);
+            return implicitWitness;
+        }
+
+        // Nothing is sent that this node would reject itself. Carrying the script is always allowed, so
+        // the block goes out in that form instead and the round does not have to fail over it.
+        DBFTPlugin.PluginLogger?.Warning("Block {Index}: this node does not accept the witness without a verification script, sending the block with the script", block.Index);
+        return explicitWitness;
     }
 
     public ExtensiblePayload CreatePayload(ConsensusMessage message, ReadOnlyMemory<byte> invocationScript = default)
@@ -238,7 +289,9 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             Validators = NativeContract.NEO.GetNextBlockValidators(Snapshot, neoSystem.Settings.ValidatorsCount);
             if (_witnessSize == 0 || (pv != null && pv.Length != Validators.Length))
             {
-                // Compute the expected size of the witness
+                // Compute the expected size of the witness. It is the size of the witness that carries
+                // the script, whether or not this node then leaves the script out: every node estimates
+                // the block with the same number, whatever its local switch says.
                 using ScriptBuilder sb = new(65 * M + 34 * Validators.Length + 64); // 64 is extra space
                 var buf = new byte[64];
                 for (int x = 0; x < M; x++)
