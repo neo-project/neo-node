@@ -215,7 +215,7 @@ partial class MainService
         {
             Directory.Delete(plugin.RootPath, true);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ConsoleHelper.Error($"Failed to uninstall {plugin.Name}: {ex.Message}");
             return;
