@@ -13,6 +13,7 @@ using Neo.Cryptography.ECC;
 using Neo.Extensions;
 using Neo.Network.P2P.Payloads;
 using Neo.Plugins.OracleService.Protocols;
+using Neo.Plugins.RpcServer;
 using Neo.SmartContract.Native;
 using static Neo.Plugins.OracleService.Tests.TestBlockchain;
 
@@ -21,6 +22,27 @@ namespace Neo.Plugins.OracleService.Tests;
 [TestClass]
 public class UT_OracleService
 {
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(63)]
+    [DataRow(65)]
+    public void SubmitOracleResponseRejectsInvalidTransactionSignatureLength(int length)
+    {
+        var oracle = new OracleService { status = OracleService.OracleStatus.Running };
+        try
+        {
+            var error = Assert.ThrowsExactly<RpcException>(() =>
+                oracle.SubmitOracleResponse([], 1, new byte[length], []));
+            Assert.AreEqual(RpcError.InvalidSignature.Code, error.HResult);
+            Assert.AreEqual(OracleService.OracleStatus.Running, oracle.status);
+        }
+        finally
+        {
+            oracle.status = OracleService.OracleStatus.Stopped;
+            oracle.Dispose();
+        }
+    }
+
     [TestMethod]
     public void TestFilter()
     {

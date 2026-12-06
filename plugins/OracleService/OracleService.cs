@@ -270,6 +270,8 @@ public sealed class OracleService : Plugin
     public JObject SubmitOracleResponse(byte[] oraclePubkey, ulong requestId, byte[] txSign, byte[] msgSign)
     {
         status.Equals(OracleStatus.Running).True_Or(RpcError.OracleDisabled);
+        if (txSign?.Length != 64)
+            throw new RpcException(RpcErrorFactory.InvalidSignature("Oracle response transaction signature must be 64 bytes."));
 
         var oraclePub = ECPoint.DecodePoint(oraclePubkey, ECCurve.Secp256r1);
         finishedCache.ContainsKey(requestId).False_Or(RpcError.OracleRequestFinished);
@@ -543,6 +545,9 @@ public sealed class OracleService : Plugin
     private void AddResponseTxSign(DataCache snapshot, ulong requestId, ECPoint oraclePub, byte[] sign,
         Transaction responseTx = null, Transaction backupTx = null, byte[] backupSign = null)
     {
+        if (sign?.Length != 64)
+            throw new RpcException(RpcErrorFactory.InvalidSignature("Oracle response transaction signature must be 64 bytes."));
+
         var task = pendingQueue.GetOrAdd(requestId, _ => new OracleTask
         {
             Id = requestId,
@@ -555,13 +560,15 @@ public sealed class OracleService : Plugin
         {
             task.Tx = responseTx;
             var data = task.Tx.GetSignData(_system.Settings.Network);
-            task.Signs.Where(p => !Crypto.VerifySignature(data, p.Value, p.Key)).ForEach(p => task.Signs.Remove(p.Key, out _));
+            task.Signs.Where(p => p.Value.Length != 64 || !Crypto.VerifySignature(data, p.Value, p.Key))
+                .ForEach(p => task.Signs.Remove(p.Key, out _));
         }
         if (backupTx != null)
         {
             task.BackupTx = backupTx;
             var data = task.BackupTx.GetSignData(_system.Settings.Network);
-            task.BackupSigns.Where(p => !Crypto.VerifySignature(data, p.Value, p.Key)).ForEach(p => task.BackupSigns.Remove(p.Key, out _));
+            task.BackupSigns.Where(p => p.Value.Length != 64 || !Crypto.VerifySignature(data, p.Value, p.Key))
+                .ForEach(p => task.BackupSigns.Remove(p.Key, out _));
             task.BackupSigns.TryAdd(oraclePub, backupSign);
         }
         if (task.Tx == null)

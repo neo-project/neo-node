@@ -34,5 +34,7 @@ class Vote : ISerializable
         ValidatorIndex = reader.ReadInt32();
         RootIndex = reader.ReadUInt32();
         Signature = reader.ReadVarMemory(64);
+        if (Signature.Length != 64)
+            throw new FormatException("Vote signature must be 64 bytes.");
     }
 }

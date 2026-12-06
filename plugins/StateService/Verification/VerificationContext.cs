@@ -120,6 +120,7 @@ class VerificationContext
         if (M <= signatures.Count) return false;
         if (index < 0 || verifiers.Length <= index) return false;
         if (signatures.ContainsKey(index)) return false;
+        if (sig?.Length != 64) return false;
 
         StatePlugin.PluginLogger?.Information("Vote received, height={RootIndex}, index={Index}", rootIndex, index);
 
