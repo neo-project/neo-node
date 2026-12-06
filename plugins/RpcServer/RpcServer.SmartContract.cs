@@ -66,6 +66,9 @@ partial class RpcServer
 
     private JObject GetInvokeResult(byte[] script, Signer[]? signers = null, Witness[]? witnesses = null, bool useDiagnostic = false)
     {
+        if (useDiagnostic && !settings.AllowDiagnostic)
+            throw new RpcException(RpcError.AccessDenied);
+
         JObject json = new();
         Session session = new(system, script, signers, witnesses, settings.MaxGasInvoke, useDiagnostic ? new Diagnostic() : null);
         try
