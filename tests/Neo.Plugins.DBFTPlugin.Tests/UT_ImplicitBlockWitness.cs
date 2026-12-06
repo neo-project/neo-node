@@ -429,8 +429,9 @@ public class UT_ImplicitBlockWitness : TestKit
         Assert.IsNotNull(dir, "the root of the repository was not found");
 
         using JsonDocument shipped = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir!.FullName, "plugins", "DBFTPlugin", "DBFTPlugin.json")));
-        if (shipped.RootElement.GetProperty("PluginConfiguration").TryGetProperty("ImplicitBlockWitness", out JsonElement value))
-            Assert.AreEqual(JsonValueKind.True, value.ValueKind, "the shipped configuration turns the switch off");
+        Assert.IsTrue(shipped.RootElement.GetProperty("PluginConfiguration").TryGetProperty("ImplicitBlockWitness", out JsonElement value),
+            "the shipped configuration does not set ImplicitBlockWitness");
+        Assert.AreEqual(JsonValueKind.True, value.ValueKind, "the shipped configuration turns the switch off");
     }
 
     /// <summary>

@@ -10,8 +10,8 @@
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
 
   <PropertyGroup>
-    <_InPlugins>$([System.String]::Copy('$(MSBuildProjectDirectory)').Contains('\plugins\'))</_InPlugins>
-    <_InSrc>$([System.String]::Copy('$(MSBuildProjectDirectory)').Contains('\src\'))</_InSrc>
+    <_InPlugins>$([System.String]::Copy('$(MSBuildProjectDirectory)').Replace('\','/').Contains('/plugins/'))</_InPlugins>
+    <_InSrc>$([System.String]::Copy('$(MSBuildProjectDirectory)').Replace('\','/').Contains('/src/'))</_InSrc>
   </PropertyGroup>
 
   <Import Project="$(MSBuildThisFileDirectory)..\..\plugins\Directory.Build.props" Condition="'$(_InPlugins)' == 'True'" />

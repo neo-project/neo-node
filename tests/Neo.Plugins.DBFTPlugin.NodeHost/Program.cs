@@ -492,8 +492,11 @@ internal static class Program
         }
 
         // Once the node has the parent of the attacked height, the honest block of that height is
-        // announced to it, the way a peer that has it does. A node that kept the forged header can
-        // not take the block any more: the two do not have the same hash.
+        // announced to it, the way a peer that has it does. The forged header has the same hash
+        // as the honest one, since the hash of a header does not cover its witness: a node that
+        // kept the forged header still takes the honest block, so the lie can not lock the node
+        // out of the chain. A forged header only fails the verification of its witness, and is
+        // not kept.
         Task PushHonestTip(uint height)
         {
             Block? tip = NativeContract.Ledger.GetBlock(system.StoreView, height);
