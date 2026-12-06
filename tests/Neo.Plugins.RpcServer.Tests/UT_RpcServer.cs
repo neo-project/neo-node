@@ -496,6 +496,7 @@ public partial class UT_RpcServer
         Assert.AreEqual(RpcServersSettings.Default.MaxBatchSize, settings.MaxBatchSize);
         Assert.IsFalse(settings.AllowDiagnostic);
     }
+
     [TestMethod]
     public void TestRpcServerSettings_LoadAllowDiagnostic()
     {
