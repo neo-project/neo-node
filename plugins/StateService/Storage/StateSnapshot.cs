@@ -27,15 +27,6 @@ class StateSnapshot : IDisposable
         Trie = new Trie(_snapshot, CurrentLocalRootHash(), StateServiceSettings.Default.FullState);
     }
 
-    /// <summary>
-    /// Starts the trie over from the empty root: the trie is then filled from the state as a whole,
-    /// as when the node has not followed the chain with it.
-    /// </summary>
-    public void ResetTrie()
-    {
-        Trie = new Trie(_snapshot, null, StateServiceSettings.Default.FullState);
-    }
-
     public StateRoot GetStateRoot(uint index)
     {
         return _snapshot.TryGet(Keys.StateRoot(index), out var data) ? data.AsSerializable<StateRoot>() : null;

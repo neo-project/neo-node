@@ -53,7 +53,6 @@ partial class MainService
             ConsoleHelper.Info("", "          Nonce: ", $"{block.Nonce}");
             ConsoleHelper.Info("", "     MerkleRoot: ", $"{block.MerkleRoot}");
             ConsoleHelper.Info("", "       PrevHash: ", $"{block.PrevHash}");
-            ConsoleHelper.Info("", "  PrevStateRoot: ", block.PrevStateRoot?.ToString() ?? "none, the block is of version 0");
             ConsoleHelper.Info("", "  NextConsensus: ", block.Header.GetRecordedNextConsensusHash()?.ToString() ?? "the one of the previous block");
             ConsoleHelper.Info("", "   PrimaryIndex: ", $"{block.PrimaryIndex}");
             ConsoleHelper.Info("", "  PrimaryPubKey: ", $"{NativeContract.NEO.GetCommittee(NeoSystem.GetSnapshotCache())[block.PrimaryIndex]}");

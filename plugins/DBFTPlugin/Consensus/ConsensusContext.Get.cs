@@ -108,8 +108,7 @@ partial class ConsensusContext
             sizeof(ulong) +     // Nonce
             sizeof(uint) +      // Index
             sizeof(byte) +      // PrimaryIndex
-            Block.NextConsensus.GetVarSize() +    // NextConsensus
-            (Block.Version > 0 ? UInt256.Length : 0) +    // PrevStateRoot
+            (Block.Version == 0 ? UInt160.Length : Block.NextConsensus.GetVarSize()) +    // NextConsensus
             1 + _witnessSize +  // Witness
             expectedTransactions.GetVarSize();
     }

@@ -313,8 +313,6 @@ public class SignClient : Plugin, ISigner
                         Index = block.Index,
                         PrimaryIndex = block.PrimaryIndex,
                         NextConsensus = ByteString.CopyFrom(block.NextConsensus),
-                        // A header of version 1 records the state root of the block before it.
-                        PrevStateRoot = block.PrevStateRoot is not null ? ByteString.CopyFrom(block.PrevStateRoot.GetSpan()) : ByteString.Empty,
                     },
                     TxHashes = { block.Transactions.Select(tx => ByteString.CopyFrom(tx.Hash.GetSpan())) },
                 },

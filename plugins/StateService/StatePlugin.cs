@@ -9,14 +9,11 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
-#nullable enable annotations
-
 using Akka.Actor;
 using Neo.ConsoleService;
 using Neo.Cryptography.MPTTrie;
 using Neo.Extensions;
 using Neo.Json;
-using Neo.Ledger;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Plugins.RpcServer;
@@ -31,7 +28,7 @@ using static Neo.Ledger.Blockchain;
 
 namespace Neo.Plugins.StateService;
 
-public class StatePlugin : Plugin, IStateRootProvider
+public class StatePlugin : Plugin
 {
     public const string StatePayloadCategory = "StateService";
     public override string Name => "StateService";
@@ -73,9 +70,6 @@ public class StatePlugin : Plugin, IStateRootProvider
         Directory.CreateDirectory(fullPath);
 
         Store = _system.ActorSystem.ActorOf(StateStore.Props(this, fullPath));
-        // The root a header of version 1 records is asked for from this service, by the consensus
-        // when a block is produced and by the check of a block against the state the node computes.
-        _system.AddService(this);
         _system.ServiceAdded += NeoSystem_ServiceAdded_Handler;
         RpcServerPlugin.RegisterMethods(this, system.Settings.Network);
         PluginLogger ??= Logs.GetLogger($"Plugin_{Name}");
@@ -109,22 +103,14 @@ public class StatePlugin : Plugin, IStateRootProvider
         base.Dispose();
     }
 
-    /// <summary>
-    /// The root of the state the block of the given index leaves, as this node computes it, or
-    /// <see langword="null"/> when the node has not computed the root.
-    /// </summary>
-    /// <param name="blockIndex">The index of the block.</param>
-    /// <returns>The state root, or <see langword="null"/> when it is not available.</returns>
-    UInt256? IStateRootProvider.GetStateRoot(uint blockIndex)
-    {
-        return StateStore.Singleton.GetStateRoot(blockIndex);
-    }
-
     void Blockchain_Committing_Handler(NeoSystem system, Block block, DataCache snapshot,
         IReadOnlyList<ApplicationExecuted> applicationExecutedList)
     {
         if (system.Settings.Network != _system.Settings.Network) return;
-        StateStore.Singleton.UpdateLocalStateRootSnapshot(block.Index, snapshot);
+        StateStore.Singleton.UpdateLocalStateRootSnapshot(block.Index,
+            snapshot.GetChangeSet()
+                .Where(p => p.Value.State != TrackState.None && p.Key.Id != NativeContract.Ledger.Id)
+                .ToList());
     }
 
     void Blockchain_Committed_Handler(NeoSystem system, Block block)

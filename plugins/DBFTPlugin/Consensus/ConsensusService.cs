@@ -224,19 +224,13 @@ internal partial class ConsensusService : UntypedActor
         DBFTPlugin.PluginLogger?.Information("Sending PrepareRequest: height={BlockIndex} view={ViewNumber}",
             context.Block.Index, context.ViewNumber);
         var request = context.MakePrepareRequest();
-        if (request is null)
-        {
-            // The block is not proposed as this node does not compute the state root its header
-            // records: the view changes at once, the next primary proposes the block.
-            if (!context.HasPrevStateRoot) RequestChangeView(ChangeViewReason.Timeout);
-            return;
-        }
-        localNode.Tell(new LocalNode.SendDirectly(request));
+        if (request is not null)
+            localNode.Tell(new LocalNode.SendDirectly(request));
 
-        if (context.Validators.Length == 1)
+        if (request is not null && context.Validators.Length == 1)
             CheckPreparations();
 
-        if (context.TransactionHashes.Length > 0)
+        if (request is not null && context.TransactionHashes.Length > 0)
         {
             foreach (InvPayload payload in InvPayload.CreateGroup(InventoryType.TX, context.TransactionHashes))
                 localNode.Tell(Message.Create(MessageCommand.Inv, payload));

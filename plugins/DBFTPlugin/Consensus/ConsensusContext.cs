@@ -159,14 +159,6 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     public bool LeavesVerificationScriptOut => Block.Header.Version > 0 && _witnessScript is not null;
 
     /// <summary>
-    /// Whether the header of the block being produced is complete. A header of version 1 records the
-    /// root of the state the block before it leaves, and a node that does not compute the root can
-    /// neither propose such a block nor sign it: it stays out of the round instead. A header of
-    /// version 0 has no such field and is always complete.
-    /// </summary>
-    public bool HasPrevStateRoot => Block.Header.Version == 0 || Block.Header.PrevStateRoot is not null;
-
-    /// <summary>
     /// The next consensus of the block being produced: the m-of-n verification script of the consensus
     /// nodes of the next block. A header of version 1 records it as it is, unless the header before it
     /// records the very same script, in which case it is left out. A header of version 0 records the
@@ -323,9 +315,6 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
                         NeoToken.ShouldRefreshCommittee(index, neoSystem.Settings.CommitteeMembersCount) ?
                         NativeContract.NEO.ComputeNextBlockValidators(Snapshot, neoSystem.Settings) :
                         NativeContract.NEO.GetNextBlockValidators(Snapshot, neoSystem.Settings.ValidatorsCount)),
-                    // The root of the state the block before leaves, as this node computes it. A node that
-                    // does not compute the root gets null and can neither propose nor sign a block.
-                    PrevStateRoot = version > 0 ? neoSystem.GetService<IStateRootProvider>()?.GetStateRoot(height) : null,
                     Witness = null!
                 },
                 Transactions = null!
@@ -415,11 +404,6 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         Block.Header.Nonce = reader.ReadUInt64();
         Block.Header.PrimaryIndex = reader.ReadByte();
         Block.Header.NextConsensus = reader.ReadVarMemory(Header.MaxNextConsensusSize).ToArray();
-        if (Block.Version > 0)
-        {
-            UInt256 stored = reader.ReadSerializable<UInt256>();
-            Block.Header.PrevStateRoot = stored == UInt256.Zero ? null : stored;
-        }
         ViewNumber = reader.ReadByte();
         TransactionHashes = reader.ReadSerializableArray<UInt256>(ushort.MaxValue);
         Transaction[] transactions = reader.ReadSerializableArray<Transaction>(ushort.MaxValue);
@@ -446,9 +430,6 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         writer.Write(Block.Nonce);
         writer.Write(Block.PrimaryIndex);
         writer.WriteVarBytes(Block.NextConsensus);
-        // The root the round agreed on, or zero when the node that saved the context had none.
-        if (Block.Version > 0)
-            writer.Write(Block.Header.PrevStateRoot ?? UInt256.Zero);
         writer.Write(ViewNumber);
         writer.Write(TransactionHashes ?? Array.Empty<UInt256>());
         writer.Write(Transactions?.Values.ToArray() ?? Array.Empty<Transaction>());

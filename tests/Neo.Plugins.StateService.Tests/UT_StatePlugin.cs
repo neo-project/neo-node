@@ -13,7 +13,6 @@ using Microsoft.Extensions.Configuration;
 using Neo.Cryptography.MPTTrie;
 using Neo.Extensions;
 using Neo.Json;
-using Neo.Ledger;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Plugins.RpcServer;
@@ -73,26 +72,6 @@ public class UT_StatePlugin
         Assert.IsInstanceOfType<JObject>(result);
 
         Assert.AreEqual("{\"localrootindex\":0,\"validatedrootindex\":null}", result.ToString());
-    }
-
-    [TestMethod]
-    public void StateRootOfABlockIsProvidedAndTheTrieIsRebuiltWhenBehind()
-    {
-        Assert.IsNull(_system!.GetService<IStateRootProvider>()!.GetStateRoot(5));
-
-        var key = new StorageKey { Id = 123, Key = new byte[] { 3 } };
-        using var changes = _system.GetSnapshotCache();
-        changes.Add(key, new StorageItem(new byte[] { 0xcc }));
-        // The local root is behind the block: the trie is rebuilt from the state as a whole.
-        StateStore.Singleton.UpdateLocalStateRootSnapshot(1000, changes);
-        StateStore.Singleton.UpdateLocalStateRoot(1000);
-
-        var root = _system.GetService<IStateRootProvider>()!.GetStateRoot(1000);
-        Assert.IsNotNull(root);
-        Assert.AreEqual(StateStore.Singleton.CurrentLocalRootHash, root);
-        using var snapshot = StateStore.Singleton.GetSnapshot();
-        CollectionAssert.AreEqual(new StorageItem(new byte[] { 0xcc }).ToArray(), snapshot.Trie[key.ToArray()]);
-        Assert.IsNull(_system.GetService<IStateRootProvider>()!.GetStateRoot(999));
     }
 
     [TestMethod]
@@ -250,7 +229,7 @@ public class UT_StatePlugin
         var key = new KeyBuilder(NativeContract.ContractManagement.Id, 8).Add(hash);
         using var changes = _system!.GetSnapshotCache();
         changes.Add(key, item);
-        StateStore.Singleton.UpdateLocalStateRootSnapshot(1, changes);
+        StateStore.Singleton.UpdateLocalStateRootSnapshot(1, changes.GetChangeSet().ToArray());
         StateStore.Singleton.UpdateLocalStateRoot(1);
         using var reloaded = StateStore.Singleton.GetSnapshot();
         Assert.AreEqual(1u, reloaded.CurrentLocalRootIndex());
@@ -266,29 +245,29 @@ public class UT_StatePlugin
         var key = new StorageKey { Id = 123, Key = new byte[] { 1 } };
         using var changes = _system!.GetSnapshotCache();
         changes.Add(key, new StorageItem(new byte[] { 0xaa }));
-        StateStore.Singleton.UpdateLocalStateRootSnapshot(1, changes);
+        StateStore.Singleton.UpdateLocalStateRootSnapshot(1, changes.GetChangeSet().ToArray());
         changes.Commit();
         StateStore.Singleton.UpdateLocalStateRoot(1);
         var previousRoot = StateStore.Singleton.CurrentLocalRootHash;
 
         using var failingChanges = _system.GetSnapshotCache();
         failingChanges.GetAndChange(key)!.Value = new byte[] { 0xbb };
-        // Fail after the live trie path is modified: the change set holds a value the trie does not
-        // take, as one longer than the limit of a leaf.
-        var oversized = new StorageKey { Id = 123, Key = new byte[] { 2 } };
-        failingChanges.Add(oversized, new StorageItem(new byte[ExecutionEngineLimits.Default.MaxItemSize + 100]));
-        Assert.ThrowsExactly<ArgumentException>(() =>
-            StateStore.Singleton.UpdateLocalStateRootSnapshot(2, failingChanges));
+        // Fail after modifying a live trie path, independently of the leaf size limit.
+        IEnumerable<KeyValuePair<StorageKey, DataCache.Trackable>> FailAfterFirstChange()
+        {
+            foreach (var change in failingChanges.GetChangeSet()) yield return change;
+            throw new InvalidOperationException("Injected preparation failure");
+        }
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            StateStore.Singleton.UpdateLocalStateRootSnapshot(2, FailAfterFirstChange()));
         StateStore.Singleton.UpdateLocalStateRoot(2);
         Assert.AreEqual(1u, StateStore.Singleton.LocalRootIndex);
         Assert.AreEqual(previousRoot, StateStore.Singleton.CurrentLocalRootHash);
         using (var reloaded = StateStore.Singleton.GetSnapshot())
             CollectionAssert.AreEqual(new StorageItem(new byte[] { 0xaa }).ToArray(), reloaded.Trie[key.ToArray()]);
 
-        // Retrying the change must still resolve the original trie nodes.
-        using var retriedChanges = _system.GetSnapshotCache();
-        retriedChanges.GetAndChange(key)!.Value = new byte[] { 0xbb };
-        StateStore.Singleton.UpdateLocalStateRootSnapshot(2, retriedChanges);
+        // Retrying the complete change set must still resolve the original trie nodes.
+        StateStore.Singleton.UpdateLocalStateRootSnapshot(2, failingChanges.GetChangeSet().ToArray());
         StateStore.Singleton.UpdateLocalStateRoot(2);
         using var recovered = StateStore.Singleton.GetSnapshot();
         Assert.AreEqual(2u, recovered.CurrentLocalRootIndex());
