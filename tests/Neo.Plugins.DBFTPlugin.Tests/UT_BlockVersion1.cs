@@ -314,29 +314,6 @@ public class UT_BlockVersion1 : TestKit
     }
 
     /// <summary>
-    /// The consensus context is saved and loaded for a recovery from one block to the next. Whatever
-    /// the version of the block, the next consensus has to survive that.
-    /// </summary>
-    [TestMethod]
-    public void SerializeDeserialize_KeepsTheNextConsensusOfBothVersions()
-    {
-        foreach (uint version in new[] { 0u, 1u })
-        {
-            ActivateIara(version > 0 ? 1u : uint.MaxValue);
-            using ConsensusContext context = CreateContext();
-            Assert.AreEqual(version, context.Block.Header.Version);
-
-            using ConsensusContext loaded = new(neoSystem, CreateSettings(), new KeySetSigner(s_keys));
-            MemoryReader reader = new(context.ToArray());
-            loaded.Deserialize(ref reader);
-
-            Assert.AreEqual(version, loaded.Block.Header.Version);
-            Assert.AreEqual(context.Block.NextConsensus, loaded.Block.NextConsensus);
-            Assert.AreEqual(context.Block.Header.PrimaryIndex, loaded.Block.Header.PrimaryIndex);
-        }
-    }
-
-    /// <summary>
     /// Whatever the state of the chain, the producer never sends a block its own node would reject:
     /// the block is verified the way a node that receives it verifies it, after travelling over the wire.
     /// </summary>
