@@ -272,6 +272,8 @@ public sealed class OracleService : Plugin
         status.Equals(OracleStatus.Running).True_Or(RpcError.OracleDisabled);
         if (txSign?.Length != 64)
             throw new RpcException(RpcErrorFactory.InvalidSignature("Oracle response transaction signature must be 64 bytes."));
+        if (msgSign?.Length != 64)
+            throw new RpcException(RpcErrorFactory.InvalidSignature("Oracle response message signature must be 64 bytes."));
 
         var oraclePub = ECPoint.DecodePoint(oraclePubkey, ECCurve.Secp256r1);
         finishedCache.ContainsKey(requestId).False_Or(RpcError.OracleRequestFinished);
@@ -559,16 +561,12 @@ public sealed class OracleService : Plugin
         if (responseTx != null)
         {
             task.Tx = responseTx;
-            var data = task.Tx.GetSignData(_system.Settings.Network);
-            task.Signs.Where(p => p.Value.Length != 64 || !Crypto.VerifySignature(data, p.Value, p.Key))
-                .ForEach(p => task.Signs.Remove(p.Key, out _));
+            RemoveInvalidCachedSignatures(task.Tx, task.Signs, _system.Settings.Network);
         }
         if (backupTx != null)
         {
             task.BackupTx = backupTx;
-            var data = task.BackupTx.GetSignData(_system.Settings.Network);
-            task.BackupSigns.Where(p => p.Value.Length != 64 || !Crypto.VerifySignature(data, p.Value, p.Key))
-                .ForEach(p => task.BackupSigns.Remove(p.Key, out _));
+            RemoveInvalidCachedSignatures(task.BackupTx, task.BackupSigns, _system.Settings.Network);
             task.BackupSigns.TryAdd(oraclePub, backupSign);
         }
         if (task.Tx == null)
@@ -590,6 +588,13 @@ public sealed class OracleService : Plugin
             MarkRequestFinished(requestId);
             pendingQueue.TryRemove(requestId, out _);
         }
+    }
+
+    internal static void RemoveInvalidCachedSignatures(Transaction tx, ConcurrentDictionary<ECPoint, byte[]> signs, uint network)
+    {
+        var data = tx.GetSignData(network);
+        signs.Where(p => p.Value.Length != 64 || !Crypto.VerifySignature(data, p.Value, p.Key))
+            .ForEach(p => signs.Remove(p.Key, out _));
     }
 
     internal void MarkRequestFinished(ulong requestId)
