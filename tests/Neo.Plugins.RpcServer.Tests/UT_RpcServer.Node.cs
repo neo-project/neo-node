@@ -271,7 +271,7 @@ partial class UT_RpcServer
                 PrimaryIndex = 0,
                 Timestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 Nonce = 0,
-                NextConsensus = UInt160.Zero,
+                NextConsensus = UInt160.Zero.ToArray(),
                 PrevHash = UInt256.Zero,
                 MerkleRoot = UInt256.Zero,
                 Witness = Witness.Empty

@@ -174,7 +174,7 @@ public class UT_ConsensusService : TestKit
                 PrimaryIndex = 0,
                 Timestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 Nonce = 0,
-                NextConsensus = Contract.GetBFTAddress(MockProtocolSettings.Default.StandbyValidators),
+                NextConsensus = Contract.GetBFTAddress(MockProtocolSettings.Default.StandbyValidators).ToArray(),
                 PrevHash = UInt256.Zero,
                 MerkleRoot = UInt256.Zero,
                 Witness = new Witness

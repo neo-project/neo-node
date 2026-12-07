@@ -32,7 +32,7 @@ public static partial class RestServerUtility
             header.Hash,
             header.MerkleRoot,
             header.PrevHash,
-            header.NextConsensus,
+            NextConsensus = header.GetRecordedNextConsensusHash(),
             Witness = WitnessToJToken(header.Witness, serializer),
             header.Size,
         }, serializer);
@@ -56,7 +56,7 @@ public static partial class RestServerUtility
             block.Hash,
             block.MerkleRoot,
             block.PrevHash,
-            block.NextConsensus,
+            NextConsensus = block.Header.GetRecordedNextConsensusHash(),
             Witness = WitnessToJToken(block.Witness, serializer),
             block.Size,
             Confirmations = NativeContract.Ledger.CurrentIndex(RestServerPlugin.NeoSystem.StoreView) - block.Index + 1,

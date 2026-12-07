@@ -9,6 +9,7 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.Extensions;
 using Neo.Json;
 using Neo.Network.P2P.Payloads;
 using Neo.Network.RPC.Models;
@@ -27,7 +28,7 @@ internal static class TestUtils
             {
                 PrevHash = UInt256.Zero,
                 MerkleRoot = UInt256.Zero,
-                NextConsensus = UInt160.Zero,
+                NextConsensus = UInt160.Zero.ToArray(),
                 Witness = Witness.Empty,
             },
             Transactions = Enumerable.Range(0, txCount).Select(p => GetTransaction()).ToArray()

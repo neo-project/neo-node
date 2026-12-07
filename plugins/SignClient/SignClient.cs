@@ -312,7 +312,7 @@ public class SignClient : Plugin, ISigner
                         Nonce = block.Nonce,
                         Index = block.Index,
                         PrimaryIndex = block.PrimaryIndex,
-                        NextConsensus = ByteString.CopyFrom(block.NextConsensus.GetSpan()),
+                        NextConsensus = ByteString.CopyFrom(block.NextConsensus),
                     },
                     TxHashes = { block.Transactions.Select(tx => ByteString.CopyFrom(tx.Hash.GetSpan())) },
                 },

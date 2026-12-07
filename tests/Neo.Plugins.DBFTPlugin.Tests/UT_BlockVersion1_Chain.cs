@@ -1,12 +1,12 @@
 // Copyright (C) 2015-2026 The Neo Project.
 //
-// UT_ImplicitBlockWitness_Chain.cs file belongs to the neo project and is free
+// UT_BlockVersion1_Chain.cs file belongs to the neo project and is free
 // software distributed under the MIT software license, see the
 // accompanying file LICENSE in the main directory of the
 // repository or http://www.opensource.org/licenses/mit-license.php
 // for more details.
 //
-// Redistribution and use in source and binary forms with or without
+// Redistribution and use in source and binary forms, with or without
 // modifications are permitted.
 
 using Akka.Actor;
@@ -26,10 +26,7 @@ using Neo.SmartContract;
 using Neo.SmartContract.Native;
 using Neo.VM;
 using Neo.Wallets;
-using System;
-using System.IO;
 using System.Security.Cryptography;
-using System.Threading;
 using ECPoint = Neo.Cryptography.ECC.ECPoint;
 
 namespace Neo.Plugins.DBFTPlugin.Tests;
@@ -40,7 +37,7 @@ namespace Neo.Plugins.DBFTPlugin.Tests;
 /// block across the height the <c>Iara</c> hardfork is activated on.
 /// </summary>
 [TestClass]
-public class UT_ImplicitBlockWitness_Chain : TestKit
+public class UT_BlockVersion1_Chain : TestKit
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(90);
 
@@ -64,11 +61,8 @@ public class UT_ImplicitBlockWitness_Chain : TestKit
     }
 
     [TestMethod]
-    public void Chain_SwitchesToTheScriptlessWitnessAtTheActivationHeight()
+    public void Chain_SwitchesToBlocksOfVersion1AtTheActivationHeight()
     {
-        if (typeof(NeoToken).GetMethod("GetNextBlockVerificationScript") is null)
-            Assert.Inconclusive("The Neo library this test runs on predates the rule for a block witness without a verification script.");
-
         KeyPair validator = new(SHA256.HashData([(byte)77]));
         ProtocolSettings protocol = MockProtocolSettings.Default with
         {
@@ -104,23 +98,55 @@ public class UT_ImplicitBlockWitness_Chain : TestKit
             Timeout, TimeSpan.FromMilliseconds(200), CancellationToken.None);
         chain.ActorSystem.Stop(consensus);
 
-        // Every block is persisted in sequence, and from the activation height on the witness leaves
-        // its verification script out, while the blocks before it carry it.
+        // Every block is persisted in sequence. Before the activation height the blocks are of version 0
+        // and carry the script hash and, in their witness, the script. The first block of version 1
+        // records the script in its header and still carries it in its witness, as the block before it
+        // records a script hash only. Every block after it leaves the script out of both.
         using (var snapshot = chain.GetSnapshotCache())
         {
             UInt256 hash = NativeContract.Ledger.CurrentHash(snapshot);
             uint height = NativeContract.Ledger.CurrentIndex(snapshot);
+            byte[] script = Contract.CreateMultiSigContract(1, [validator.PublicKey]).Script;
             for (uint index = height; index >= 1; index--)
             {
                 Block block = NativeContract.Ledger.GetBlock(snapshot, hash);
                 Assert.AreEqual(index, block.Index);
-                bool scriptless = block.Header.Witness.VerificationScript.IsEmpty;
-                Assert.AreEqual(index >= Activation, scriptless, $"block {index}");
-                Assert.AreEqual(index >= Activation, PolicyContract.IsHardforkEnabled(protocol, snapshot, Hardfork.HF_Iara, index), $"rule at {index}");
+                bool activated = PolicyContract.IsHardforkEnabled(protocol, snapshot, Hardfork.HF_Iara, index);
+                Assert.AreEqual(index >= Activation, activated, $"rule at {index}");
+                Assert.AreEqual(activated ? 1u : 0u, block.Version, $"block {index}");
+
+                if (!activated)
+                {
+                    Assert.AreSequenceEqual(Contract.GetBFTAddress([validator.PublicKey]).ToArray(), block.NextConsensus, $"block {index}");
+                    Assert.AreSequenceEqual(script, block.Header.Witness.VerificationScript.ToArray(), $"block {index}");
+                }
+                else if (index == Activation)
+                {
+                    Assert.AreSequenceEqual(script, block.NextConsensus, $"block {index}");
+                    Assert.AreSequenceEqual(script, block.Header.Witness.VerificationScript.ToArray(), $"block {index}");
+                }
+                else
+                {
+                    Assert.IsEmpty(block.NextConsensus, $"block {index}");
+                    Assert.IsTrue(block.Header.Witness.VerificationScript.IsEmpty, $"block {index}");
+                }
                 hash = block.PrevHash;
             }
             Assert.AreEqual(NativeContract.Ledger.GetBlock(snapshot, 0).Hash, hash);
             Assert.IsTrue(height >= Target, $"the chain reached {height}");
+
+            // The header chain alone tells the script of the next consensus, and the next block is
+            // produced without it: the context of the block after the last one leaves both out.
+            TrimmedBlock last = NativeContract.Ledger.GetTrimmedBlock(snapshot, NativeContract.Ledger.CurrentHash(snapshot));
+            Assert.AreEqual(Contract.GetBFTAddress([validator.PublicKey]), Header.GetNextConsensusHash(snapshot, last));
+            Assert.AreSequenceEqual(script, Header.GetNextConsensusScript(snapshot, last));
         }
+
+        using ConsensusContext next = new(chain, new DbftSettings(config.GetSection("PluginConfiguration")), new NodeSigner(validator));
+        next.Reset(0);
+        Assert.AreEqual(1u, next.Block.Header.Version);
+        Assert.IsEmpty(next.Block.NextConsensus);
+        Assert.IsTrue(next.LeavesVerificationScriptOut);
+        Assert.IsFalse(next.ValidatorsChanged);
     }
 }

@@ -12,6 +12,7 @@
 using Akka.Actor;
 using Akka.TestKit;
 using Akka.TestKit.MsTest;
+using Neo.Extensions;
 using Neo.Ledger;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence.Providers;
@@ -162,7 +163,7 @@ public class UT_DBFT_Core : TestKit
                     PrimaryIndex = (byte)(blockIndex % ValidatorCount),
                     Timestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     Nonce = 0,
-                    NextConsensus = Contract.GetBFTAddress(MockProtocolSettings.Default.StandbyValidators),
+                    NextConsensus = Contract.GetBFTAddress(MockProtocolSettings.Default.StandbyValidators).ToArray(),
                     PrevHash = blockIndex == 0 ? UInt256.Zero : UInt256.Parse("0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"),
                     MerkleRoot = UInt256.Zero,
                     Witness = new Witness

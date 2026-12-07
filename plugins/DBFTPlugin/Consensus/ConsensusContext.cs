@@ -65,6 +65,12 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     public StoreCache Snapshot { get; private set; }
     private ECPoint _myPublicKey;
     private int _witnessSize;
+    /// <summary>
+    /// The verification script the headers of the chain record for the witness of the block being
+    /// produced, or <see langword="null"/> when they record a script hash only, as before the height
+    /// the <see cref="Hardfork.HF_Iara"/> is activated on: the witness then has to carry the script.
+    /// </summary>
+    private byte[]? _witnessScript;
     private readonly NeoSystem neoSystem;
     private readonly DbftSettings dbftSettings;
     private readonly ISigner _signer;
@@ -94,7 +100,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             UInt256 hash = NativeContract.Ledger.CurrentHash(Snapshot);
             TrimmedBlock currentBlock = NativeContract.Ledger.GetTrimmedBlock(Snapshot, hash);
             TrimmedBlock previousBlock = NativeContract.Ledger.GetTrimmedBlock(Snapshot, currentBlock.Header.PrevHash);
-            return currentBlock.Header.NextConsensus != previousBlock.Header.NextConsensus;
+            return Header.GetNextConsensusHash(Snapshot, currentBlock) != Header.GetNextConsensusHash(Snapshot, previousBlock);
         }
     }
 
@@ -143,14 +149,35 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     }
 
     /// <summary>
-    /// Whether the block being produced leaves the verification script out of its witness. That needs
-    /// the local switch to be on and the <see cref="Hardfork.HF_Iara"/> rule to be in force at the
-    /// height of the block, as recorded in the state of the parent block: from then on a block witness
-    /// without a script is verified with the script built from the validators of the NEO native
-    /// contract, so the script no longer has to travel in the block.
+    /// Whether the witness of the block being produced can leave its verification script out: the
+    /// block is of version 1, so its header records the script of the consensus nodes of the next
+    /// block, and the headers of the chain record the script of its own witness as well. The witness
+    /// is then verified with that script, and the script no longer has to travel in the block.
     /// </summary>
-    public bool UseImplicitBlockWitness => dbftSettings.ImplicitBlockWitness
-        && PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, Block.Index);
+    public bool LeavesVerificationScriptOut => Block.Header.Version > 0 && _witnessScript is not null;
+
+    /// <summary>
+    /// The next consensus of the block being produced: the m-of-n verification script of the consensus
+    /// nodes of the next block. A header of version 1 records it as it is, unless the header before it
+    /// records the very same script, in which case it is left out. A header of version 0 records the
+    /// script hash of it, as it has no room for the script.
+    /// </summary>
+    /// <param name="version">The version of the header of the block.</param>
+    /// <param name="prevHash">The hash of the block the header follows.</param>
+    /// <param name="nextValidators">The consensus nodes of the next block.</param>
+    /// <returns>The value of <see cref="Header.NextConsensus"/> of the block.</returns>
+    private byte[] CreateNextConsensus(uint version, UInt256 prevHash, ECPoint[] nextValidators)
+    {
+        if (version == 0)
+            return Contract.GetBFTAddress(nextValidators).ToArray();
+
+        int m = nextValidators.Length - (nextValidators.Length - 1) / 3;
+        byte[] script = Contract.CreateMultiSigContract(m, nextValidators).Script;
+        TrimmedBlock parent = NativeContract.Ledger.GetTrimmedBlock(Snapshot, prevHash);
+        // The first header of version 1 has to record the script: the header before it is of version 0.
+        byte[]? recorded = parent is null ? null : Header.GetNextConsensusScript(Snapshot, parent);
+        return recorded is not null && recorded.AsSpan().SequenceEqual(script) ? [] : script;
+    }
 
     /// <summary>
     /// Verifies the witness of <paramref name="block"/> the way this node verifies the witness of a
@@ -177,7 +204,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         }
         Block.Header.Witness = sc.GetWitnesses()[0];
         Block.Transactions = TransactionHashes.Select(p => Transactions[p]).ToArray();
-        if (UseImplicitBlockWitness) Block.Header.Witness = WithoutVerificationScript(Block);
+        if (LeavesVerificationScriptOut) Block.Header.Witness = WithoutVerificationScript(Block);
         return Block;
     }
 
@@ -199,7 +226,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         block.Header.Witness = implicitWitness;
         if (IsWitnessAccepted(block))
         {
-            DBFTPlugin.PluginLogger?.Information("Block {Index}: sent without the verification script, it is taken from the state instead", block.Index);
+            DBFTPlugin.PluginLogger?.Information("Block {Index}: sent without the verification script, it is taken from the headers of the chain instead", block.Index);
             return implicitWitness;
         }
 
@@ -269,15 +296,21 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             Snapshot?.Dispose();
             Snapshot = neoSystem.GetSnapshotCache();
             uint height = NativeContract.Ledger.CurrentIndex(Snapshot);
+            UInt256 prevHash = NativeContract.Ledger.CurrentHash(Snapshot);
+            TrimmedBlock parent = NativeContract.Ledger.GetTrimmedBlock(Snapshot, prevHash);
+            _witnessScript = parent is null ? null : Header.GetNextConsensusScript(Snapshot, parent);
+            uint index = height + 1;
+            uint version = PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, index) ? 1u : 0u;
             Block = new Block
             {
                 Header = new Header
                 {
-                    PrevHash = NativeContract.Ledger.CurrentHash(Snapshot),
+                    PrevHash = prevHash,
                     MerkleRoot = null!,
-                    Index = height + 1,
-                    NextConsensus = Contract.GetBFTAddress(
-                        NeoToken.ShouldRefreshCommittee(height + 1, neoSystem.Settings.CommitteeMembersCount) ?
+                    Index = index,
+                    Version = version,
+                    NextConsensus = CreateNextConsensus(version, prevHash,
+                        NeoToken.ShouldRefreshCommittee(index, neoSystem.Settings.CommitteeMembersCount) ?
                         NativeContract.NEO.ComputeNextBlockValidators(Snapshot, neoSystem.Settings) :
                         NativeContract.NEO.GetNextBlockValidators(Snapshot, neoSystem.Settings.ValidatorsCount)),
                     Witness = null!
@@ -290,8 +323,8 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             if (_witnessSize == 0 || (pv != null && pv.Length != Validators.Length))
             {
                 // Compute the expected size of the witness. It is the size of the witness that carries
-                // the script, whether or not this node then leaves the script out: every node estimates
-                // the block with the same number, whatever its local switch says.
+                // the script, whether or not the witness then leaves the script out: every node estimates
+                // the block with the same number.
                 using ScriptBuilder sb = new(65 * M + 34 * Validators.Length + 64); // 64 is extra space
                 var buf = new byte[64];
                 for (int x = 0; x < M; x++)
@@ -368,9 +401,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         Block.Header.Timestamp = reader.ReadUInt64();
         Block.Header.Nonce = reader.ReadUInt64();
         Block.Header.PrimaryIndex = reader.ReadByte();
-        Block.Header.NextConsensus = reader.ReadSerializable<UInt160>();
-        if (Block.NextConsensus.Equals(UInt160.Zero))
-            Block.Header.NextConsensus = null;
+        Block.Header.NextConsensus = reader.ReadVarMemory(Header.MaxNextConsensusSize).ToArray();
         ViewNumber = reader.ReadByte();
         TransactionHashes = reader.ReadSerializableArray<UInt256>(ushort.MaxValue);
         Transaction[] transactions = reader.ReadSerializableArray<Transaction>(ushort.MaxValue);
@@ -396,7 +427,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         writer.Write(Block.Timestamp);
         writer.Write(Block.Nonce);
         writer.Write(Block.PrimaryIndex);
-        writer.Write(Block.NextConsensus ?? UInt160.Zero);
+        writer.WriteVarBytes(Block.NextConsensus);
         writer.Write(ViewNumber);
         writer.Write(TransactionHashes ?? Array.Empty<UInt256>());
         writer.Write(Transactions?.Values.ToArray() ?? Array.Empty<Transaction>());

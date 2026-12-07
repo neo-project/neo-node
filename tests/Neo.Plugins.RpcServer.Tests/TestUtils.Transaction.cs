@@ -146,7 +146,7 @@ public partial class TestUtils
                 PrevHash = NativeContract.Ledger.CurrentHash(snapshot),
                 MerkleRoot = new UInt256(Crypto.Hash256(tx.Hash.ToArray())),
                 Timestamp = TimeProvider.Current.UtcNow.ToTimestampMS(),
-                NextConsensus = UInt160.Zero,
+                NextConsensus = UInt160.Zero.ToArray(),
                 Witness = Witness.Empty,
             },
             Transactions = [tx]
