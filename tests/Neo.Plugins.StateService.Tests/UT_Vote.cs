@@ -19,9 +19,9 @@ namespace Neo.Plugins.StateService.Tests;
 public class UT_Vote
 {
     [TestMethod]
-    public void VoteWith64ByteSignatureRoundTrips()
+    public void VoteWithValidSignatureRoundTrips()
     {
-        var vote = new Vote { ValidatorIndex = 2, RootIndex = 3, Signature = new byte[64] };
+        var vote = new Vote { ValidatorIndex = 2, RootIndex = 3, Signature = new byte[Vote.SignatureLength] };
 
         var result = Serialize(vote).AsSerializable<Vote>();
 
@@ -31,14 +31,13 @@ public class UT_Vote
     }
 
     [TestMethod]
-    [DataRow(0)]
-    [DataRow(63)]
-    [DataRow(65)]
-    public void VoteRejectsInvalidSignatureLength(int length)
+    public void VoteRejectsInvalidSignatureLength()
     {
-        var vote = new Vote { ValidatorIndex = 2, RootIndex = 3, Signature = new byte[length] };
-
-        Assert.ThrowsExactly<FormatException>(() => Serialize(vote).AsSerializable<Vote>());
+        foreach (var length in new[] { 0, Vote.SignatureLength - 1, Vote.SignatureLength + 1 })
+        {
+            var vote = new Vote { ValidatorIndex = 2, RootIndex = 3, Signature = new byte[length] };
+            Assert.ThrowsExactly<FormatException>(() => Serialize(vote).AsSerializable<Vote>());
+        }
     }
 
     private static byte[] Serialize(Vote vote)

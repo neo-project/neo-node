@@ -25,17 +25,17 @@ namespace Neo.Plugins.OracleService.Tests;
 public class UT_OracleService
 {
     [TestMethod]
-    [DataRow(0)]
-    [DataRow(63)]
-    [DataRow(65)]
-    public void SubmitOracleResponseRejectsInvalidTransactionSignatureLength(int length)
+    public void SubmitOracleResponseRejectsInvalidTransactionSignatureLength()
     {
         var oracle = new OracleService { status = OracleService.OracleStatus.Running };
         try
         {
-            var error = Assert.ThrowsExactly<RpcException>(() =>
-                oracle.SubmitOracleResponse([], 1, new byte[length], []));
-            Assert.AreEqual(RpcError.InvalidSignature.Code, error.HResult);
+            foreach (var length in new[] { 0, OracleService.SignatureLength - 1, OracleService.SignatureLength + 1 })
+            {
+                var error = Assert.ThrowsExactly<RpcException>(() =>
+                    oracle.SubmitOracleResponse([], 1, new byte[length], []));
+                Assert.AreEqual(RpcError.InvalidSignature.Code, error.HResult);
+            }
             Assert.AreEqual(OracleService.OracleStatus.Running, oracle.status);
         }
         finally
@@ -46,17 +46,17 @@ public class UT_OracleService
     }
 
     [TestMethod]
-    [DataRow(0)]
-    [DataRow(63)]
-    [DataRow(65)]
-    public void SubmitOracleResponseRejectsInvalidMessageSignatureLength(int length)
+    public void SubmitOracleResponseRejectsInvalidMessageSignatureLength()
     {
         var oracle = new OracleService { status = OracleService.OracleStatus.Running };
         try
         {
-            var error = Assert.ThrowsExactly<RpcException>(() =>
-                oracle.SubmitOracleResponse([], 1, new byte[64], new byte[length]));
-            Assert.AreEqual(RpcError.InvalidSignature.Code, error.HResult);
+            foreach (var length in new[] { 0, OracleService.SignatureLength - 1, OracleService.SignatureLength + 1 })
+            {
+                var error = Assert.ThrowsExactly<RpcException>(() =>
+                    oracle.SubmitOracleResponse([], 1, new byte[OracleService.SignatureLength], new byte[length]));
+                Assert.AreEqual(RpcError.InvalidSignature.Code, error.HResult);
+            }
         }
         finally
         {
@@ -76,9 +76,9 @@ public class UT_OracleService
         var responseSignature = responseTx.Sign(validKey, network);
         var backupSignature = backupTx.Sign(validKey, network);
         var signs = new ConcurrentDictionary<ECPoint, byte[]>(
-            new Dictionary<ECPoint, byte[]> { [validKey.PublicKey] = responseSignature, [malformedKey.PublicKey] = new byte[63] });
+            new Dictionary<ECPoint, byte[]> { [validKey.PublicKey] = responseSignature, [malformedKey.PublicKey] = new byte[OracleService.SignatureLength - 1] });
         var backupSigns = new ConcurrentDictionary<ECPoint, byte[]>(
-            new Dictionary<ECPoint, byte[]> { [validKey.PublicKey] = backupSignature, [malformedKey.PublicKey] = new byte[65] });
+            new Dictionary<ECPoint, byte[]> { [validKey.PublicKey] = backupSignature, [malformedKey.PublicKey] = new byte[OracleService.SignatureLength + 1] });
 
         OracleService.RemoveInvalidCachedSignatures(responseTx, signs, network);
         OracleService.RemoveInvalidCachedSignatures(backupTx, backupSigns, network);
