@@ -42,6 +42,14 @@ partial class ConsensusContext
         if (CommitPayloads[MyIndex] is not null)
             return CommitPayloads[MyIndex];
 
+        // The signature of a block covers the state root its header records: a node that does not
+        // compute the root does not sign the block.
+        if (!HasPrevStateRoot)
+        {
+            DBFTPlugin.PluginLogger?.Error("Block {Index}: the state root of the block before it is not computed by this node, the block is not signed", Block.Index);
+            return null;
+        }
+
         var block = EnsureHeader();
         ReadOnlyMemory<byte> signature;
         try
@@ -125,6 +133,12 @@ partial class ConsensusContext
 
     public ExtensiblePayload? MakePrepareRequest()
     {
+        if (!HasPrevStateRoot)
+        {
+            DBFTPlugin.PluginLogger?.Error("Block {Index}: the state root of the block before it is not computed by this node, the block is not proposed", Block.Index);
+            return null;
+        }
+
         var maxTransactionsPerBlock = neoSystem.Settings.MaxTransactionsPerBlock;
         // Limit Speaker proposal to the limit `MaxTransactionsPerBlock` or all available transactions of the mempool
         EnsureMaxBlockLimitation(neoSystem.MemPool.GetSortedVerifiedTransactions((int)maxTransactionsPerBlock));

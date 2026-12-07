@@ -72,6 +72,8 @@ public class UT_BlockVersion1_Chain : TestKit
         };
         using var chain = new NeoSystem(protocol, new MockMemoryStoreProvider(new MemoryStore()));
         chain.Blockchain.Ask(new Blockchain.Initialize()).ConfigureAwait(false).GetAwaiter().GetResult();
+        // A header of version 1 records the state root of the block before it: the node computes it.
+        chain.AddService(new StateRootProvider());
 
         const uint Activation = 4, Target = 7;
         // The committee has scheduled the hardfork before the first block, the way it does on chain.
@@ -114,6 +116,7 @@ public class UT_BlockVersion1_Chain : TestKit
                 bool activated = PolicyContract.IsHardforkEnabled(protocol, snapshot, Hardfork.HF_Iara, index);
                 Assert.AreEqual(index >= Activation, activated, $"rule at {index}");
                 Assert.AreEqual(activated ? 1u : 0u, block.Version, $"block {index}");
+                Assert.AreEqual(activated ? StateRootProvider.Root : null, block.PrevStateRoot, $"block {index}");
 
                 if (!activated)
                 {
@@ -145,6 +148,7 @@ public class UT_BlockVersion1_Chain : TestKit
         using ConsensusContext next = new(chain, new DbftSettings(config.GetSection("PluginConfiguration")), new NodeSigner(validator));
         next.Reset(0);
         Assert.AreEqual(1u, next.Block.Header.Version);
+        Assert.AreEqual(StateRootProvider.Root, next.Block.Header.PrevStateRoot);
         Assert.IsEmpty(next.Block.NextConsensus);
         Assert.IsTrue(next.LeavesVerificationScriptOut);
         Assert.IsFalse(next.ValidatorsChanged);

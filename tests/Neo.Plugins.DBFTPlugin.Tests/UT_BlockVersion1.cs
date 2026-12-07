@@ -31,6 +31,8 @@ using System.Numerics;
 using System.Security.Cryptography;
 using ECPoint = Neo.Cryptography.ECC.ECPoint;
 
+#nullable enable annotations
+
 namespace Neo.Plugins.DBFTPlugin.Tests;
 
 /// <summary>
@@ -62,6 +64,8 @@ public class UT_BlockVersion1 : TestKit
     public void Setup()
     {
         neoSystem = new NeoSystem(s_protocol, new MockMemoryStoreProvider(new MemoryStore()));
+        // A header of version 1 records the state root of the block before it: the node computes it.
+        neoSystem.AddService(new StateRootProvider());
     }
 
     [TestCleanup]
@@ -269,12 +273,40 @@ public class UT_BlockVersion1 : TestKit
         // carries the script.
         Assert.AreEqual(1u, context.Block.Header.Version);
         Assert.AreSequenceEqual(ExpectedScript(context), context.Block.NextConsensus);
+        Assert.AreEqual(StateRootProvider.Root, context.Block.Header.PrevStateRoot);
+        Assert.IsTrue(context.HasPrevStateRoot);
         Assert.IsFalse(context.LeavesVerificationScriptOut);
 
         Block block = context.CreateBlock();
 
         Assert.AreSequenceEqual(ExpectedScript(context), block.Header.Witness.VerificationScript.ToArray());
         Assert.IsTrue(IsAccepted(block, context));
+    }
+
+    /// <summary>
+    /// A node that does not compute the state root can neither propose nor sign a block of version 1,
+    /// as its header records the root: the node stays out of the round instead.
+    /// </summary>
+    [TestMethod]
+    public void Reset_AtActivation_WithoutTheStateRoot_NeitherProposesNorSigns()
+    {
+        using var chain = new NeoSystem(s_protocol, new MockMemoryStoreProvider(new MemoryStore()));
+        using (var snapshot = chain.GetSnapshotCache())
+        {
+            ActivateIara(snapshot, 1);
+            snapshot.Commit();
+        }
+
+        using ConsensusContext context = new(chain, CreateSettings(), new KeySetSigner(s_keys));
+        context.Reset(0);
+
+        Assert.AreEqual(1u, context.Block.Header.Version);
+        Assert.IsNull(context.Block.Header.PrevStateRoot);
+        Assert.IsFalse(context.HasPrevStateRoot);
+        Assert.IsNull(context.MakePrepareRequest());
+        context.TransactionHashes = [];
+        context.Transactions = new Dictionary<UInt256, Transaction>();
+        Assert.IsNull(context.MakeCommit());
     }
 
     [TestMethod]
@@ -307,6 +339,7 @@ public class UT_BlockVersion1 : TestKit
 
             Assert.AreEqual(version, loaded.Block.Header.Version);
             Assert.AreSequenceEqual(context.Block.NextConsensus, loaded.Block.NextConsensus);
+            Assert.AreEqual(context.Block.Header.PrevStateRoot, loaded.Block.Header.PrevStateRoot);
             Assert.AreEqual(context.Block.Header.PrimaryIndex, loaded.Block.Header.PrimaryIndex);
         }
     }

@@ -21,7 +21,8 @@ message BlockHeader {
     uint64 nonce       = 5;
     uint32 index       = 6;
     uint32 primary_index  = 7;
-    bytes  next_consensus = 8; // H160
+    bytes  next_consensus = 8; // H160, or the verification script of a header of version 1
+    bytes  prev_state_root = 9; // H256, a header of version 1 records the state root of the block before it
 }
 
 message TrimmedBlock {

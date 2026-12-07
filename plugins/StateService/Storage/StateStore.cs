@@ -19,6 +19,7 @@ using Neo.Persistence;
 using Neo.Plugins.StateService.Network;
 using Neo.Plugins.StateService.Verification;
 using Neo.SmartContract;
+using Neo.SmartContract.Native;
 using System.Collections.Concurrent;
 
 namespace Neo.Plugins.StateService.Storage;
@@ -36,6 +37,17 @@ class StateStore : UntypedActor
     public UInt256 CurrentLocalRootHash => ReadCurrentSnapshot(snapshot => snapshot.CurrentLocalRootHash());
     public uint? LocalRootIndex => ReadCurrentSnapshot(snapshot => snapshot.CurrentLocalRootIndex());
     public uint? ValidatedRootIndex => ReadCurrentSnapshot(snapshot => snapshot.CurrentValidatedRootIndex());
+
+    /// <summary>
+    /// The root of the state the block of the given index leaves, as this node has computed it, or
+    /// <see langword="null"/> when the node has not computed the root.
+    /// </summary>
+    /// <param name="index">The index of the block.</param>
+    /// <returns>The state root, or <see langword="null"/> when it is not available.</returns>
+    public UInt256? GetStateRoot(uint index)
+    {
+        return ReadCurrentSnapshot(snapshot => snapshot.GetStateRoot(index)?.RootHash);
+    }
 
     private T ReadCurrentSnapshot<T>(Func<StateSnapshot, T> read)
     {
@@ -144,30 +156,51 @@ class StateStore : UntypedActor
         return true;
     }
 
-    public void UpdateLocalStateRootSnapshot(uint height, IEnumerable<KeyValuePair<StorageKey, DataCache.Trackable>> changeSet)
+    /// <summary>
+    /// Stages the root of the state the block of the given height leaves, computed from the
+    /// snapshot of the block. The trie follows the state change by change; when the local root is
+    /// behind the chain, as on a node that has not computed the roots before, the trie is rebuilt
+    /// from the state the snapshot holds as a whole.
+    /// </summary>
+    /// <param name="height">The index of the block being persisted.</param>
+    /// <param name="snapshot">The snapshot of the block being persisted.</param>
+    public void UpdateLocalStateRootSnapshot(uint height, DataCache snapshot)
     {
         _stateSnapshot?.Dispose();
         _stateSnapshot = null;
-        var snapshot = GetSnapshot();
+        var stateSnapshot = GetSnapshot();
         try
         {
-            foreach (var item in changeSet)
+            var localRootIndex = stateSnapshot.CurrentLocalRootIndex();
+            if (localRootIndex is null || localRootIndex < height - 1)
             {
-                switch (item.Value.State)
+                StatePlugin.PluginLogger?.Information("The local state root index {Local} is behind the block {Height}: the trie is rebuilt from the state as a whole", localRootIndex?.ToString() ?? "none", height);
+                stateSnapshot.ResetTrie();
+                foreach (var (key, value) in snapshot.Find(SeekDirection.Forward))
                 {
-                    case TrackState.Added:
-                        snapshot.Trie.Put(item.Key.ToArray(), item.Value.Item.ToArray());
-                        break;
-                    case TrackState.Changed:
-                        snapshot.Trie.Put(item.Key.ToArray(), item.Value.Item.ToArray());
-                        break;
-                    case TrackState.Deleted:
-                        snapshot.Trie.Delete(item.Key.ToArray());
-                        break;
+                    if (key.Id == NativeContract.Ledger.Id) continue;
+                    stateSnapshot.Trie.Put(key.ToArray(), value.ToArray());
+                }
+            }
+            else
+            {
+                foreach (var item in snapshot.GetChangeSet())
+                {
+                    if (item.Value.State == TrackState.None || item.Key.Id == NativeContract.Ledger.Id) continue;
+                    switch (item.Value.State)
+                    {
+                        case TrackState.Added:
+                        case TrackState.Changed:
+                            stateSnapshot.Trie.Put(item.Key.ToArray(), item.Value.Item.ToArray());
+                            break;
+                        case TrackState.Deleted:
+                            stateSnapshot.Trie.Delete(item.Key.ToArray());
+                            break;
+                    }
                 }
             }
 
-            var rootHash = snapshot.Trie.Root.Hash;
+            var rootHash = stateSnapshot.Trie.Root.Hash;
             var stateRoot = new StateRoot
             {
                 Version = StateRoot.CurrentVersion,
@@ -175,12 +208,12 @@ class StateStore : UntypedActor
                 RootHash = rootHash,
                 Witness = null,
             };
-            snapshot.AddLocalStateRoot(stateRoot);
-            _stateSnapshot = snapshot;
+            stateSnapshot.AddLocalStateRoot(stateRoot);
+            _stateSnapshot = stateSnapshot;
         }
         catch
         {
-            snapshot.Dispose();
+            stateSnapshot.Dispose();
             throw;
         }
     }
