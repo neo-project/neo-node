@@ -1,6 +1,6 @@
 // Copyright (C) 2015-2026 The Neo Project.
 //
-// UT_BlockVersion1.cs file belongs to the neo project and is free
+// UT_BlockWitness.cs file belongs to the neo project and is free
 // software distributed under the MIT software license, see the
 // accompanying file LICENSE in the main directory of the
 // repository or http://www.opensource.org/licenses/mit-license.php
@@ -36,12 +36,13 @@ using ECPoint = Neo.Cryptography.ECC.ECPoint;
 namespace Neo.Plugins.DBFTPlugin.Tests;
 
 /// <summary>
-/// Covers the producing side of blocks of version 1, which the <c>Iara</c> hardfork introduces: the
-/// witness of such a block leaves its verification script out when the consensus nodes of the block
-/// are the ones of the block before it, and carries it when they are not.
+/// Covers the producing side of the witness rule the <c>Iara</c> hardfork introduces: from the height it is
+/// activated on, the witness of a block leaves its verification script out when the consensus nodes of the
+/// block are the ones of the block before it, and carries it when they are not. Before that it always
+/// carries it.
 /// </summary>
 [TestClass]
-public class UT_BlockVersion1 : TestKit
+public class UT_BlockWitness : TestKit
 {
     private const int ValidatorCount = 4;
 
@@ -158,7 +159,6 @@ public class UT_BlockVersion1 : TestKit
         {
             Header = new Header
             {
-                Version = 1,
                 PrevHash = prevHash,
                 MerkleRoot = MerkleTree.ComputeRoot(System.Array.Empty<UInt256>()),
                 Timestamp = timestamp,
@@ -201,40 +201,37 @@ public class UT_BlockVersion1 : TestKit
     }
 
     [TestMethod]
-    public void Reset_BeforeActivation_ProducesABlockOfVersion0()
+    public void CreateBlock_BeforeActivation_CarriesTheVerificationScript()
     {
-        using ConsensusContext context = CreateContext();
+        // The first block carries the script, as there is nothing to compare its consensus nodes with.
+        ActivateIara(uint.MaxValue);
+        using (ConsensusContext first = CreateContext())
+        {
+            Persist(first.CreateBlock());
+        }
 
-        Assert.AreEqual(0u, context.Block.Header.Version);
-        Assert.AreEqual(Contract.GetBFTAddress(context.Validators), context.Block.NextConsensus);
-    }
+        // Unscheduled, and scheduled for the block after the next one.
+        foreach (uint iaraAt in new[] { uint.MaxValue, 3u })
+        {
+            ActivateIara(iaraAt);
+            using ConsensusContext context = CreateContext();
 
-    [TestMethod]
-    public void Reset_ActivationAboveTheBlock_ProducesABlockOfVersion0()
-    {
-        // Scheduled, but for the block after this one.
-        ActivateIara(2);
-        using ConsensusContext context = CreateContext();
+            // The consensus nodes of this block are the ones of the block before it, but Iara is not
+            // active at its height: the witness carries the script.
+            Assert.AreEqual(2u, context.Block.Index);
 
-        Assert.AreEqual(0u, context.Block.Header.Version);
-        Assert.AreEqual(Contract.GetBFTAddress(context.Validators), context.Block.NextConsensus);
-    }
+            Block block = context.CreateBlock();
 
-    [TestMethod]
-    public void Reset_AtActivation_ProducesABlockOfVersion1()
-    {
-        ActivateIara(1);
-        using ConsensusContext context = CreateContext();
-
-        Assert.AreEqual(1u, context.Block.Header.Version);
-        Assert.AreEqual(Contract.GetBFTAddress(context.Validators), context.Block.NextConsensus);
+            Assert.AreSequenceEqual(ExpectedScript(context), block.Header.Witness.VerificationScript.ToArray(), $"Iara at {iaraAt}");
+            Assert.IsTrue(IsAccepted(block, context), $"Iara at {iaraAt}");
+        }
     }
 
     [TestMethod]
     public void CreateBlock_FirstBlock_CarriesTheVerificationScript()
     {
         // There is no block before the genesis block, so there is nothing to compare the consensus
-        // nodes of the block with: its witness carries the script, whatever the version of the block.
+        // nodes of the block with: its witness carries the script.
         foreach (uint iaraAt in new[] { uint.MaxValue, 1u })
         {
             ActivateIara(iaraAt);
@@ -242,7 +239,6 @@ public class UT_BlockVersion1 : TestKit
 
             Block block = context.CreateBlock();
 
-            Assert.AreEqual(iaraAt == 1u ? 1u : 0u, block.Version);
             Assert.AreSequenceEqual(ExpectedScript(context), block.Header.Witness.VerificationScript.ToArray());
             Assert.IsTrue(IsAccepted(block, context), $"Iara at {iaraAt}");
         }
@@ -331,7 +327,7 @@ public class UT_BlockVersion1 : TestKit
             MemoryReader reader = new(block.ToArray());
             Block received = reader.ReadSerializable<Block>();
             Assert.AreEqual(block.Hash, received.Hash);
-            Assert.IsTrue(IsAccepted(received, context), $"Iara at {iaraAt}, block of version {block.Version}");
+            Assert.IsTrue(IsAccepted(received, context), $"Iara at {iaraAt}");
         }
     }
 

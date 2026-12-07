@@ -1,6 +1,6 @@
 // Copyright (C) 2015-2026 The Neo Project.
 //
-// UT_BlockVersion1_Chain.cs file belongs to the neo project and is free
+// UT_BlockWitness_Chain.cs file belongs to the neo project and is free
 // software distributed under the MIT software license, see the
 // accompanying file LICENSE in the main directory of the
 // repository or http://www.opensource.org/licenses/mit-license.php
@@ -37,7 +37,7 @@ namespace Neo.Plugins.DBFTPlugin.Tests;
 /// block across the height the <c>Iara</c> hardfork is activated on.
 /// </summary>
 [TestClass]
-public class UT_BlockVersion1_Chain : TestKit
+public class UT_BlockWitness_Chain : TestKit
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(90);
 
@@ -61,7 +61,7 @@ public class UT_BlockVersion1_Chain : TestKit
     }
 
     [TestMethod]
-    public void Chain_SwitchesToBlocksOfVersion1AtTheActivationHeight()
+    public void Chain_LeavesTheScriptOutFromTheActivationHeight()
     {
         KeyPair validator = new(SHA256.HashData([(byte)77]));
         ProtocolSettings protocol = MockProtocolSettings.Default with
@@ -98,10 +98,9 @@ public class UT_BlockVersion1_Chain : TestKit
             Timeout, TimeSpan.FromMilliseconds(200), CancellationToken.None);
         chain.ActorSystem.Stop(consensus);
 
-        // Every block is persisted in sequence. Before the activation height the blocks are of version 0
-        // and carry the script in their witness. From the activation height on they are of version 1 and
-        // leave it out, as the consensus nodes are the ones of the block before them: the node takes the
-        // script from the last block that carried it.
+        // Every block is persisted in sequence. Before the activation height the blocks carry the script in
+        // their witness. From the activation height on they leave it out, as the consensus nodes are the
+        // ones of the block before them: the node takes the script from the last block that carried it.
         using (var snapshot = chain.GetSnapshotCache())
         {
             UInt256 hash = NativeContract.Ledger.CurrentHash(snapshot);
@@ -114,7 +113,6 @@ public class UT_BlockVersion1_Chain : TestKit
                 Assert.AreEqual(index, block.Index);
                 bool activated = PolicyContract.IsHardforkEnabled(protocol, snapshot, Hardfork.HF_Iara, index);
                 Assert.AreEqual(index >= Activation, activated, $"rule at {index}");
-                Assert.AreEqual(activated ? 1u : 0u, block.Version, $"block {index}");
                 Assert.AreEqual(nextConsensus, block.NextConsensus, $"block {index}");
 
                 if (activated)
@@ -145,7 +143,6 @@ public class UT_BlockVersion1_Chain : TestKit
 
         using ConsensusContext next = new(chain, new DbftSettings(config.GetSection("PluginConfiguration")), new NodeSigner(validator));
         next.Reset(0);
-        Assert.AreEqual(1u, next.Block.Header.Version);
         Assert.AreEqual(Contract.GetBFTAddress([validator.PublicKey]), next.Block.NextConsensus);
         Assert.IsFalse(next.ValidatorsChanged);
     }

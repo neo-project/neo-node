@@ -143,14 +143,14 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     }
 
     /// <summary>
-    /// Whether the witness of the block being produced has to carry its verification script. A header of
-    /// version 1 leaves it out when the consensus nodes of the block are the ones of the block before it:
-    /// the headers of the chain then carry the script for the witness of this block, and it does not have
-    /// to travel in the block. A header of version 0 always carries it.
+    /// Whether the witness of the block being produced has to carry its verification script. From the
+    /// height the <c>Iara</c> hardfork is activated on, it leaves it out when the consensus nodes of the
+    /// block are the ones of the block before it: the headers of the chain then carry the script for the
+    /// witness of this block, and it does not have to travel in the block. Before that it always carries it.
     /// </summary>
     private bool CarriesVerificationScript()
     {
-        if (Block.Header.Version == 0) return true;
+        if (!PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, Block.Header.Index)) return true;
         TrimmedBlock prev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, Block.Header.PrevHash);
         if (prev is null) return true;
         TrimmedBlock prevPrev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, prev.Header.PrevHash);
@@ -250,7 +250,6 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
                     PrevHash = NativeContract.Ledger.CurrentHash(Snapshot),
                     MerkleRoot = null!,
                     Index = height + 1,
-                    Version = PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, height + 1) ? 1u : 0u,
                     NextConsensus = Contract.GetBFTAddress(
                         NeoToken.ShouldRefreshCommittee(height + 1, neoSystem.Settings.CommitteeMembersCount) ?
                         NativeContract.NEO.ComputeNextBlockValidators(Snapshot, neoSystem.Settings) :
