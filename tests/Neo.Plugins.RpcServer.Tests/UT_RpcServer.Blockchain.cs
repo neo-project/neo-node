@@ -128,7 +128,7 @@ public partial class UT_RpcServer
                 MerkleRoot = UInt256.Zero, // No transactions
                 Timestamp = DateTime.UtcNow.ToTimestampMS(),
                 Index = NativeContract.Ledger.CurrentIndex(snapshot) + 1,
-                NextConsensus = UInt160.Zero.ToArray(), // Simplified for test
+                NextConsensus = UInt160.Zero, // Simplified for test
                 Witness = Witness.Empty
             },
             Transactions = []

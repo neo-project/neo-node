@@ -115,7 +115,7 @@ public class UT_Persistence
         using TrackerBase tracker = nft
             ? new Nep11Tracker(database, 100, true, system)
             : new Nep17Tracker(database, 100, true, system);
-        var block = new Block { Header = new Header { Index = 1, Timestamp = 1, PrevHash = UInt256.Zero, MerkleRoot = UInt256.Zero, NextConsensus = UInt160.Zero.ToArray(), Witness = new Witness { InvocationScript = ReadOnlyMemory<byte>.Empty, VerificationScript = ReadOnlyMemory<byte>.Empty } }, Transactions = [tx] };
+        var block = new Block { Header = new Header { Index = 1, Timestamp = 1, PrevHash = UInt256.Zero, MerkleRoot = UInt256.Zero, NextConsensus = UInt160.Zero, Witness = new Witness { InvocationScript = ReadOnlyMemory<byte>.Empty, VerificationScript = ReadOnlyMemory<byte>.Empty } }, Transactions = [tx] };
         tracker.ResetBatch();
         tracker.OnPersist(system, block, snapshot, [execution]);
         tracker.Commit();

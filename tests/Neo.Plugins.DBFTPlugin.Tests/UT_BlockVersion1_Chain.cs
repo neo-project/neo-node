@@ -99,14 +99,15 @@ public class UT_BlockVersion1_Chain : TestKit
         chain.ActorSystem.Stop(consensus);
 
         // Every block is persisted in sequence. Before the activation height the blocks are of version 0
-        // and carry the script hash and, in their witness, the script. The first block of version 1
-        // records the script in its header and still carries it in its witness, as the block before it
-        // records a script hash only. Every block after it leaves the script out of both.
+        // and carry the script in their witness. From the activation height on they are of version 1 and
+        // leave it out, as the consensus nodes are the ones of the block before them: the node takes the
+        // script from the last block that carried it.
         using (var snapshot = chain.GetSnapshotCache())
         {
             UInt256 hash = NativeContract.Ledger.CurrentHash(snapshot);
             uint height = NativeContract.Ledger.CurrentIndex(snapshot);
             byte[] script = Contract.CreateMultiSigContract(1, [validator.PublicKey]).Script;
+            UInt160 nextConsensus = Contract.GetBFTAddress([validator.PublicKey]);
             for (uint index = height; index >= 1; index--)
             {
                 Block block = NativeContract.Ledger.GetBlock(snapshot, hash);
@@ -114,39 +115,38 @@ public class UT_BlockVersion1_Chain : TestKit
                 bool activated = PolicyContract.IsHardforkEnabled(protocol, snapshot, Hardfork.HF_Iara, index);
                 Assert.AreEqual(index >= Activation, activated, $"rule at {index}");
                 Assert.AreEqual(activated ? 1u : 0u, block.Version, $"block {index}");
+                Assert.AreEqual(nextConsensus, block.NextConsensus, $"block {index}");
 
-                if (!activated)
-                {
-                    Assert.AreSequenceEqual(Contract.GetBFTAddress([validator.PublicKey]).ToArray(), block.NextConsensus, $"block {index}");
-                    Assert.AreSequenceEqual(script, block.Header.Witness.VerificationScript.ToArray(), $"block {index}");
-                }
-                else if (index == Activation)
-                {
-                    Assert.AreSequenceEqual(script, block.NextConsensus, $"block {index}");
-                    Assert.AreSequenceEqual(script, block.Header.Witness.VerificationScript.ToArray(), $"block {index}");
-                }
-                else
-                {
-                    Assert.IsEmpty(block.NextConsensus, $"block {index}");
+                if (activated)
                     Assert.IsTrue(block.Header.Witness.VerificationScript.IsEmpty, $"block {index}");
-                }
+                else
+                    Assert.AreSequenceEqual(script, block.Header.Witness.VerificationScript.ToArray(), $"block {index}");
+
+                // Every block of the chain is verified the way a node verifies the block it receives.
+                Assert.IsTrue(block.Verify(protocol, snapshot), $"block {index}");
                 hash = block.PrevHash;
             }
             Assert.AreEqual(NativeContract.Ledger.GetBlock(snapshot, 0).Hash, hash);
             Assert.IsTrue(height >= Target, $"the chain reached {height}");
 
-            // The header chain alone tells the script of the next consensus, and the next block is
-            // produced without it: the context of the block after the last one leaves both out.
-            TrimmedBlock last = NativeContract.Ledger.GetTrimmedBlock(snapshot, NativeContract.Ledger.CurrentHash(snapshot));
-            Assert.AreEqual(Contract.GetBFTAddress([validator.PublicKey]), Header.GetNextConsensusHash(snapshot, last));
-            Assert.AreSequenceEqual(script, Header.GetNextConsensusScript(snapshot, last));
+            // The block is accepted in the form it was produced in only: the same block with the script
+            // put back is not accepted, as the consensus nodes are the ones of the block before it.
+            Block last = NativeContract.Ledger.GetBlock(snapshot, NativeContract.Ledger.CurrentHash(snapshot));
+            Header header = last.Header.Clone();
+            header.Witness = new Witness
+            {
+                InvocationScript = last.Header.Witness.InvocationScript,
+                VerificationScript = script
+            };
+            Block carrying = new() { Header = header, Transactions = last.Transactions };
+            Assert.AreEqual(last.Hash, carrying.Hash);
+            Assert.IsFalse(carrying.Verify(protocol, snapshot));
         }
 
         using ConsensusContext next = new(chain, new DbftSettings(config.GetSection("PluginConfiguration")), new NodeSigner(validator));
         next.Reset(0);
         Assert.AreEqual(1u, next.Block.Header.Version);
-        Assert.IsEmpty(next.Block.NextConsensus);
-        Assert.IsTrue(next.LeavesVerificationScriptOut);
+        Assert.AreEqual(Contract.GetBFTAddress([validator.PublicKey]), next.Block.NextConsensus);
         Assert.IsFalse(next.ValidatorsChanged);
     }
 }

@@ -9,6 +9,7 @@
 // Redistribution and use in source and binary forms, with or without
 // modifications are permitted.
 
+using Akka.Actor;
 using Akka.TestKit.MsTest;
 using Microsoft.Extensions.Configuration;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -16,6 +17,7 @@ using Neo.Cryptography;
 using Neo.Cryptography.ECC;
 using Neo.Extensions;
 using Neo.IO;
+using Neo.Ledger;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Persistence.Providers;
@@ -25,9 +27,7 @@ using Neo.Sign;
 using Neo.SmartContract;
 using Neo.SmartContract.Native;
 using Neo.VM;
-using Neo.VM.Types;
 using Neo.Wallets;
-using System.Numerics;
 using System.Security.Cryptography;
 using ECPoint = Neo.Cryptography.ECC.ECPoint;
 
@@ -37,15 +37,13 @@ namespace Neo.Plugins.DBFTPlugin.Tests;
 
 /// <summary>
 /// Covers the producing side of blocks of version 1, which the <c>Iara</c> hardfork introduces: the
-/// header records the verification script of the next consensus node itself, and leaves it out when
-/// the header before it records the same one. The witness of such a block leaves its verification
-/// script out as well, as soon as the headers of the chain record the script of its own witness.
+/// witness of such a block leaves its verification script out when the consensus nodes of the block
+/// are the ones of the block before it, and carries it when they are not.
 /// </summary>
 [TestClass]
 public class UT_BlockVersion1 : TestKit
 {
     private const int ValidatorCount = 4;
-    private const long BlockWitnessGas = 3_00000000L;
 
     /// <summary>The validators of the chain. Their keys are known here, so blocks are signed for real.</summary>
     private static readonly KeyPair[] s_keys = Enumerable.Range(1, ValidatorCount)
@@ -54,7 +52,9 @@ public class UT_BlockVersion1 : TestKit
 
     private static readonly ProtocolSettings s_protocol = MockProtocolSettings.Default with
     {
-        StandbyCommittee = s_keys.Select(k => k.PublicKey).ToArray(),
+        // Listed the way the committee of the chain is: the next consensus of the genesis block is the
+        // one of the validators in this order, so it stays the same as long as the validators do.
+        StandbyCommittee = s_keys.Select(k => k.PublicKey).OrderBy(p => p).ToArray(),
         ValidatorsCount = ValidatorCount,
     };
 
@@ -84,25 +84,28 @@ public class UT_BlockVersion1 : TestKit
     }
 
     /// <summary>
-    /// A consensus context for the block after genesis, holding the commit payloads of every
+    /// Records in the state of the chain that the <c>Iara</c> hardfork starts at <paramref name="height"/>,
+    /// the way the committee schedules a hardfork on chain. <see cref="uint.MaxValue"/> leaves it unscheduled.
+    /// </summary>
+    private void ActivateIara(uint height)
+    {
+        if (height == uint.MaxValue) return;
+        using var snapshot = neoSystem.GetSnapshotCache();
+        // PolicyContract.Prefix_Hardfork
+        snapshot.GetAndChange(StorageKey.Create(NativeContract.Policy.Id, 25, "Iara"u8.ToArray()), () => new StorageItem())
+            .Set(height);
+        snapshot.Commit();
+    }
+
+    /// <summary>
+    /// A consensus context for the block after the current one, holding the commit payloads of every
     /// validator for view 0: everything <see cref="ConsensusContext.CreateBlock"/> needs.
     /// </summary>
-    /// <param name="iaraAt">The height the <c>Iara</c> hardfork is scheduled for, or <see langword="uint.MaxValue"/>
-    /// to leave it unscheduled.</param>
-    private ConsensusContext CreateContext(uint iaraAt = uint.MaxValue)
+    private ConsensusContext CreateContext()
     {
-        if (iaraAt != uint.MaxValue)
-        {
-            using (var snapshot = neoSystem.GetSnapshotCache())
-            {
-                ActivateIara(snapshot, iaraAt);
-                snapshot.Commit();
-            }
-        }
-
         ConsensusContext context = new(neoSystem, CreateSettings(), new KeySetSigner(s_keys));
         context.Reset(0);
-        Assert.AreEqual(1u, context.Block.Index);
+        Assert.AreEqual(NativeContract.Ledger.CurrentIndex(context.Snapshot) + 1, context.Block.Index);
         Assert.AreEqual(ValidatorCount, context.Validators.Length);
         // Set the way the primary sets it when it fills the block.
         context.Block.Header.Timestamp = context.PrevHeader.Timestamp + (ulong)context.TimePerBlock.TotalMilliseconds;
@@ -112,17 +115,17 @@ public class UT_BlockVersion1 : TestKit
         Assert.IsNotNull(context.EnsureHeader());
         for (int i = 0; i < ValidatorCount; i++)
         {
+            // Signed by the key of this validator; the validators are listed in the order of their
+            // public keys, which is not the order the keys were created in.
+            KeyPair key = s_keys.First(k => k.PublicKey.Equals(context.Validators[i]));
             ExtensiblePayload payload = context.CreatePayload(new Commit
             {
                 BlockIndex = context.Block.Index,
                 ValidatorIndex = (byte)i,
                 ViewNumber = 0,
-                // Signed by the key of this validator; the validators are listed in the order of their
-                // public keys, which is not the order the keys were created in.
-                Signature = context.Block.Sign(s_keys.First(k => k.PublicKey.Equals(context.Validators[i])), s_protocol.Network)
+                Signature = context.Block.Sign(key, s_protocol.Network)
             });
             // The payload itself is signed as well, the way the node of the validator does it.
-            KeyPair key = s_keys.First(k => k.PublicKey.Equals(context.Validators[i]));
             using ScriptBuilder sb = new();
             sb.EmitPush(payload.Sign(key, s_protocol.Network));
             payload.Witness = new Witness
@@ -136,13 +139,53 @@ public class UT_BlockVersion1 : TestKit
     }
 
     /// <summary>
-    /// Records in the state of the chain that the <c>Iara</c> hardfork starts at <paramref name="height"/>,
-    /// the way the committee schedules a hardfork on chain.
+    /// Persists <paramref name="blocks"/> the way the ledger does, without verifying them: the chain is
+    /// built the way the tests need it.
     /// </summary>
-    private static void ActivateIara(DataCache snapshot, uint height)
+    private void Persist(params Block[] blocks)
     {
-        // PolicyContract.Prefix_Hardfork
-        snapshot.Add(StorageKey.Create(NativeContract.Policy.Id, 25, "Iara"u8.ToArray()), new StorageItem(height));
+        neoSystem.Blockchain.Ask(new Blockchain.Import(blocks, Verify: false))
+            .ConfigureAwait(false).GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    /// A block that the consensus did not produce, for the chains the tests need. Only the fields of its
+    /// header are read afterwards, never its witness.
+    /// </summary>
+    private static Block CraftBlock(uint index, UInt256 prevHash, ulong timestamp, UInt160 nextConsensus)
+    {
+        return new Block
+        {
+            Header = new Header
+            {
+                Version = 1,
+                PrevHash = prevHash,
+                MerkleRoot = MerkleTree.ComputeRoot(System.Array.Empty<UInt256>()),
+                Timestamp = timestamp,
+                Nonce = 0,
+                Index = index,
+                PrimaryIndex = 0,
+                NextConsensus = nextConsensus,
+                Witness = new Witness
+                {
+                    InvocationScript = ReadOnlyMemory<byte>.Empty,
+                    VerificationScript = ReadOnlyMemory<byte>.Empty
+                }
+            },
+            Transactions = []
+        };
+    }
+
+    /// <summary>The same block with another verification script in its witness: its hash does not change.</summary>
+    private static Block WithVerificationScript(Block block, byte[] script)
+    {
+        Header header = block.Header.Clone();
+        header.Witness = new Witness
+        {
+            InvocationScript = block.Header.Witness.InvocationScript,
+            VerificationScript = script
+        };
+        return new Block { Header = header, Transactions = block.Transactions };
     }
 
     /// <summary>The m-of-n script every node derives for the validators of the chain.</summary>
@@ -158,137 +201,116 @@ public class UT_BlockVersion1 : TestKit
     }
 
     [TestMethod]
-    public void EpochStart_NextConsensusAndTheNextValidators_ReadTheSameState()
-    {
-        // The bytes a candidate is stored as, the way StorageItem stores an interoperable object.
-        static byte[] Candidate(bool registered, BigInteger votes)
-            => BinarySerializer.Serialize(new Struct { registered, votes }, ExecutionEngineLimits.Default);
-
-        // A committee of one: every block starts an epoch, so block 1 is produced the way the first
-        // block of an epoch is, its NextConsensus computed from the votes instead of the cache.
-        KeyPair standby = s_keys[0];
-        ECPoint leadingBefore = s_keys[1].PublicKey, leadingAfter = s_keys[2].PublicKey;
-        ProtocolSettings protocol = MockProtocolSettings.Default with { StandbyCommittee = [standby.PublicKey], ValidatorsCount = 1 };
-        using var chain = new NeoSystem(protocol, new MockMemoryStoreProvider(new MemoryStore()));
-
-        // An election is under way: two candidates, enough turnout for the votes to count, and the
-        // first one leading.
-        using (var snapshot = chain.GetSnapshotCache())
-        {
-            snapshot.Add(StorageKey.Create(NativeContract.NEO.Id, 1 /* NeoToken.Prefix_VotersCount */), new StorageItem(60_000_000));
-            snapshot.Add(StorageKey.Create(NativeContract.NEO.Id, 33 /* NeoToken.Prefix_Candidate */, leadingBefore.ToArray()),
-                new StorageItem(Candidate(true, 1)));
-            snapshot.Commit();
-        }
-
-        using ConsensusContext context = new(chain, CreateSettings(), new KeySetSigner([standby]));
-        context.Reset(0);
-        Assert.AreEqual(1u, context.Block.Index);
-        Assert.IsTrue(NeoToken.ShouldRefreshCommittee(context.Block.Index, protocol.CommitteeMembersCount));
-        Assert.AreEqual(leadingBefore, NativeContract.NEO.ComputeNextBlockValidators(context.Snapshot, protocol)[0]);
-        UInt160 nextConsensus = Contract.GetBFTAddress(NativeContract.NEO.ComputeNextBlockValidators(context.Snapshot, protocol));
-        Assert.AreSequenceEqual(nextConsensus.ToArray(), context.Block.NextConsensus);
-
-        // Block 1 is persisted. The ledger runs the native OnPersist before the transactions of the
-        // block, and that is where the committee cache is refreshed. The same call is made here, on
-        // the state the block starts from.
-        using (var snapshot = chain.GetSnapshotCache())
-        {
-            // The template of block 1 completed the way CreateBlock completes it, without transactions.
-            Header template = context.Block.Header;
-            Block persisted = new()
-            {
-                Header = new Header
-                {
-                    Version = template.Version,
-                    PrevHash = template.PrevHash,
-                    MerkleRoot = MerkleTree.ComputeRoot([]),
-                    Timestamp = template.Timestamp,
-                    Index = template.Index,
-                    PrimaryIndex = template.PrimaryIndex,
-                    NextConsensus = template.NextConsensus,
-                    Witness = Witness.Empty
-                },
-                Transactions = []
-            };
-            using (var engine = ApplicationEngine.Create(TriggerType.OnPersist, null, snapshot, persisted, protocol, 0))
-            {
-                using ScriptBuilder sb = new();
-                sb.EmitSysCall(ApplicationEngine.System_Contract_NativeOnPersist);
-                engine.LoadScript(sb.ToArray());
-                VMState state = engine.Execute();
-                Assert.AreEqual(VMState.HALT, state, engine.FaultException?.ToString());
-            }
-
-            // A transaction of block 1 turns the election around: counted by votes, the other
-            // candidate leads now.
-            snapshot.GetAndChange(StorageKey.Create(NativeContract.NEO.Id, 33 /* NeoToken.Prefix_Candidate */, leadingBefore.ToArray()))!.Value =
-                Candidate(true, 0);
-            snapshot.Add(StorageKey.Create(NativeContract.NEO.Id, 33 /* NeoToken.Prefix_Candidate */, leadingAfter.ToArray()),
-                new StorageItem(Candidate(true, 9)));
-            Assert.AreEqual(leadingAfter, NativeContract.NEO.ComputeNextBlockValidators(snapshot, protocol)[0]);
-
-            // The validators of block 2 come from the cache, which was refreshed before that
-            // transaction: they are the set that block 1 named in its NextConsensus. Had the cache
-            // been refreshed after the transactions, the two would differ and no honestly produced
-            // block 2 could be verified.
-            ECPoint[] validators = NativeContract.NEO.GetNextBlockValidators(snapshot, protocol.ValidatorsCount);
-            Assert.AreEqual(leadingBefore, validators[0]);
-            Assert.AreEqual(nextConsensus, Contract.GetBFTAddress(validators));
-            int m = validators.Length - (validators.Length - 1) / 3;
-            Assert.AreEqual(nextConsensus, Contract.CreateMultiSigContract(m, validators).ScriptHash);
-        }
-    }
-
-    [TestMethod]
-    public void Reset_BeforeActivation_RecordTheScriptHashOfVersion0()
+    public void Reset_BeforeActivation_ProducesABlockOfVersion0()
     {
         using ConsensusContext context = CreateContext();
 
         Assert.AreEqual(0u, context.Block.Header.Version);
-        Assert.AreSequenceEqual(Contract.GetBFTAddress(context.Validators).ToArray(), context.Block.NextConsensus);
-        Assert.IsFalse(context.LeavesVerificationScriptOut);
+        Assert.AreEqual(Contract.GetBFTAddress(context.Validators), context.Block.NextConsensus);
     }
 
     [TestMethod]
-    public void Reset_ActivationAboveTheBlock_RecordTheScriptHashOfVersion0()
+    public void Reset_ActivationAboveTheBlock_ProducesABlockOfVersion0()
     {
         // Scheduled, but for the block after this one.
-        using ConsensusContext context = CreateContext(iaraAt: 2);
-
-        Assert.AreEqual(0u, context.Block.Header.Version);
-        Assert.AreSequenceEqual(Contract.GetBFTAddress(context.Validators).ToArray(), context.Block.NextConsensus);
-        Assert.IsFalse(context.LeavesVerificationScriptOut);
-    }
-
-    [TestMethod]
-    public void Reset_AtActivation_RecordTheScriptAndKeepItInTheWitness()
-    {
-        using ConsensusContext context = CreateContext(iaraAt: 1);
-
-        // The first header of version 1 records the script: the header before it, the genesis block,
-        // records a script hash only. And as the chain has no script for its witness yet, the witness
-        // carries the script.
-        Assert.AreEqual(1u, context.Block.Header.Version);
-        Assert.AreSequenceEqual(ExpectedScript(context), context.Block.NextConsensus);
-        Assert.IsFalse(context.LeavesVerificationScriptOut);
-
-        Block block = context.CreateBlock();
-
-        Assert.AreSequenceEqual(ExpectedScript(context), block.Header.Witness.VerificationScript.ToArray());
-        Assert.IsTrue(IsAccepted(block, context));
-    }
-
-    [TestMethod]
-    public void CreateBlock_BeforeActivation_CarriesTheVerificationScript()
-    {
+        ActivateIara(2);
         using ConsensusContext context = CreateContext();
 
+        Assert.AreEqual(0u, context.Block.Header.Version);
+        Assert.AreEqual(Contract.GetBFTAddress(context.Validators), context.Block.NextConsensus);
+    }
+
+    [TestMethod]
+    public void Reset_AtActivation_ProducesABlockOfVersion1()
+    {
+        ActivateIara(1);
+        using ConsensusContext context = CreateContext();
+
+        Assert.AreEqual(1u, context.Block.Header.Version);
+        Assert.AreEqual(Contract.GetBFTAddress(context.Validators), context.Block.NextConsensus);
+    }
+
+    [TestMethod]
+    public void CreateBlock_FirstBlock_CarriesTheVerificationScript()
+    {
+        // There is no block before the genesis block, so there is nothing to compare the consensus
+        // nodes of the block with: its witness carries the script, whatever the version of the block.
+        foreach (uint iaraAt in new[] { uint.MaxValue, 1u })
+        {
+            ActivateIara(iaraAt);
+            using ConsensusContext context = CreateContext();
+
+            Block block = context.CreateBlock();
+
+            Assert.AreEqual(iaraAt == 1u ? 1u : 0u, block.Version);
+            Assert.AreSequenceEqual(ExpectedScript(context), block.Header.Witness.VerificationScript.ToArray());
+            Assert.IsTrue(IsAccepted(block, context), $"Iara at {iaraAt}");
+        }
+    }
+
+    [TestMethod]
+    public void CreateBlock_SameConsensusAsTheBlockBefore_LeavesTheScriptOut()
+    {
+        ActivateIara(1);
+
+        // The first block carries the script, as there is nothing to compare its consensus nodes with.
+        using (ConsensusContext first = CreateContext())
+        {
+            Block block = first.CreateBlock();
+            Assert.AreSequenceEqual(ExpectedScript(first), block.Header.Witness.VerificationScript.ToArray());
+            Persist(block);
+        }
+
+        // The second one leaves it out: its consensus nodes are the ones of the block before it.
+        using ConsensusContext context = CreateContext();
+        Assert.AreEqual(2u, context.Block.Index);
+
+        Block second = context.CreateBlock();
+
+        Assert.IsTrue(second.Header.Witness.VerificationScript.IsEmpty);
+        Assert.IsTrue(IsAccepted(second, context));
+
+        // Carrying it anyway is not accepted: the node requires the script to be left out.
+        Block carrying = WithVerificationScript(second, ExpectedScript(context));
+        Assert.AreEqual(second.Hash, carrying.Hash);
+        Assert.IsFalse(IsAccepted(carrying, context));
+    }
+
+    [TestMethod]
+    public void CreateBlock_ConsensusChangedInTheBlockBefore_CarriesTheScript()
+    {
+        ActivateIara(1);
+
+        UInt160 consensus;
+        using (ConsensusContext probe = CreateContext())
+        {
+            consensus = probe.Block.NextConsensus;
+        }
+
+        // Two blocks the consensus did not produce: the first one names another set of consensus nodes
+        // than the second one, which names the ones of the state.
+        Header genesis;
+        using (var snapshot = neoSystem.GetSnapshotCache())
+        {
+            genesis = NativeContract.Ledger.GetHeader(snapshot, 0u);
+        }
+        UInt160 other = Contract.CreateSignatureRedeemScript(s_keys[0].PublicKey).ToScriptHash();
+        Block first = CraftBlock(1, genesis.Hash, genesis.Timestamp + 1, other);
+        Block second = CraftBlock(2, first.Hash, first.Timestamp + 1, consensus);
+        Persist(first, second);
+
+        using ConsensusContext context = CreateContext();
+        Assert.AreEqual(3u, context.Block.Index);
+
         Block block = context.CreateBlock();
 
-        Assert.AreEqual(0u, block.Version);
+        // The consensus nodes of the block are not the ones of the block before it: the witness of the
+        // block has to carry the script for them.
         Assert.AreSequenceEqual(ExpectedScript(context), block.Header.Witness.VerificationScript.ToArray());
         Assert.IsTrue(IsAccepted(block, context));
+
+        // Leaving it out is not accepted.
+        Assert.IsFalse(IsAccepted(WithVerificationScript(block, []), context));
     }
 
     /// <summary>
@@ -300,7 +322,8 @@ public class UT_BlockVersion1 : TestKit
     {
         foreach (uint version in new[] { 0u, 1u })
         {
-            using ConsensusContext context = CreateContext(iaraAt: version > 0 ? 1u : uint.MaxValue);
+            ActivateIara(version > 0 ? 1u : uint.MaxValue);
+            using ConsensusContext context = CreateContext();
             Assert.AreEqual(version, context.Block.Header.Version);
 
             using ConsensusContext loaded = new(neoSystem, CreateSettings(), new KeySetSigner(s_keys));
@@ -308,7 +331,7 @@ public class UT_BlockVersion1 : TestKit
             loaded.Deserialize(ref reader);
 
             Assert.AreEqual(version, loaded.Block.Header.Version);
-            Assert.AreSequenceEqual(context.Block.NextConsensus, loaded.Block.NextConsensus);
+            Assert.AreEqual(context.Block.NextConsensus, loaded.Block.NextConsensus);
             Assert.AreEqual(context.Block.Header.PrimaryIndex, loaded.Block.Header.PrimaryIndex);
         }
     }
@@ -318,12 +341,13 @@ public class UT_BlockVersion1 : TestKit
     /// the block is verified the way a node that receives it verifies it, after travelling over the wire.
     /// </summary>
     [TestMethod]
-    public void CreateBlock_NeverSendsAFormItsOwnNodeWouldReject()
+    public void CreateBlock_NeverSendsABlockItsOwnNodeWouldReject()
     {
         // Unscheduled, scheduled for this block, and scheduled for the next one.
         foreach (uint iaraAt in new[] { uint.MaxValue, 1u, 2u })
         {
-            using ConsensusContext context = CreateContext(iaraAt);
+            ActivateIara(iaraAt);
+            using ConsensusContext context = CreateContext();
 
             Block block = context.CreateBlock();
 

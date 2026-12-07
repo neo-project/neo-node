@@ -9,8 +9,6 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
-#nullable enable annotations
-
 using Neo.Cryptography.ECC;
 using Neo.Extensions;
 using Neo.Json;
@@ -138,21 +136,16 @@ public static class Utility
 
     public static Header HeaderFromJson(JObject json, ProtocolSettings protocolSettings)
     {
-        var version = (uint)json["version"].AsNumber();
-        // A header of version 1 records the script of the next consensus, which it leaves out when the
-        // header before it records the same one; a header of version 0 records the script hash.
-        JToken? nextConsensusScript = json["nextconsensusscript"];
         return new Header
         {
-            Version = version,
+            Version = (uint)json["version"].AsNumber(),
             PrevHash = UInt256.Parse(json["previousblockhash"].AsString()),
             MerkleRoot = UInt256.Parse(json["merkleroot"].AsString()),
             Timestamp = (ulong)json["time"].AsNumber(),
             Nonce = Convert.ToUInt64(json["nonce"].AsString(), 16),
             Index = (uint)json["index"].AsNumber(),
             PrimaryIndex = (byte)json["primary"].AsNumber(),
-            NextConsensus = nextConsensusScript is not null ? Convert.FromHexString(nextConsensusScript.AsString())
-                : version > 0 ? [] : json["nextconsensus"].ToScriptHash(protocolSettings).ToArray(),
+            NextConsensus = json["nextconsensus"].ToScriptHash(protocolSettings),
             Witness = ((JArray)json["witnesses"]).Select(p => WitnessFromJson((JObject)p)).FirstOrDefault()
         };
     }

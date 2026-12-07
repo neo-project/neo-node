@@ -9,8 +9,6 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
-#nullable enable annotations
-
 using Neo.Cryptography;
 using Neo.Cryptography.ECC;
 using Neo.Extensions;
@@ -67,12 +65,6 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     public StoreCache Snapshot { get; private set; }
     private ECPoint _myPublicKey;
     private int _witnessSize;
-    /// <summary>
-    /// The verification script the headers of the chain record for the witness of the block being
-    /// produced, or <see langword="null"/> when they record a script hash only, as before the height
-    /// the <see cref="Hardfork.HF_Iara"/> is activated on: the witness then has to carry the script.
-    /// </summary>
-    private byte[]? _witnessScript;
     private readonly NeoSystem neoSystem;
     private readonly DbftSettings dbftSettings;
     private readonly ISigner _signer;
@@ -102,7 +94,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             UInt256 hash = NativeContract.Ledger.CurrentHash(Snapshot);
             TrimmedBlock currentBlock = NativeContract.Ledger.GetTrimmedBlock(Snapshot, hash);
             TrimmedBlock previousBlock = NativeContract.Ledger.GetTrimmedBlock(Snapshot, currentBlock.Header.PrevHash);
-            return Header.GetNextConsensusHash(Snapshot, currentBlock) != Header.GetNextConsensusHash(Snapshot, previousBlock);
+            return currentBlock.Header.NextConsensus != previousBlock.Header.NextConsensus;
         }
     }
 
@@ -151,46 +143,18 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     }
 
     /// <summary>
-    /// Whether the witness of the block being produced can leave its verification script out: the
-    /// block is of version 1, so its header records the script of the consensus nodes of the next
-    /// block, and the headers of the chain record the script of its own witness as well. The witness
-    /// is then verified with that script, and the script no longer has to travel in the block.
+    /// Whether the witness of the block being produced has to carry its verification script. A header of
+    /// version 1 leaves it out when the consensus nodes of the block are the ones of the block before it:
+    /// the headers of the chain then carry the script for the witness of this block, and it does not have
+    /// to travel in the block. A header of version 0 always carries it.
     /// </summary>
-    public bool LeavesVerificationScriptOut => Block.Header.Version > 0 && _witnessScript is not null;
-
-    /// <summary>
-    /// The next consensus of the block being produced: the m-of-n verification script of the consensus
-    /// nodes of the next block. A header of version 1 records it as it is, unless the header before it
-    /// records the very same script, in which case it is left out. A header of version 0 records the
-    /// script hash of it, as it has no room for the script.
-    /// </summary>
-    /// <param name="version">The version of the header of the block.</param>
-    /// <param name="prevHash">The hash of the block the header follows.</param>
-    /// <param name="nextValidators">The consensus nodes of the next block.</param>
-    /// <returns>The value of <see cref="Header.NextConsensus"/> of the block.</returns>
-    private byte[] CreateNextConsensus(uint version, UInt256 prevHash, ECPoint[] nextValidators)
+    private bool CarriesVerificationScript()
     {
-        if (version == 0)
-            return Contract.GetBFTAddress(nextValidators).ToArray();
-
-        int m = nextValidators.Length - (nextValidators.Length - 1) / 3;
-        byte[] script = Contract.CreateMultiSigContract(m, nextValidators).Script;
-        TrimmedBlock parent = NativeContract.Ledger.GetTrimmedBlock(Snapshot, prevHash);
-        // The first header of version 1 has to record the script: the header before it is of version 0.
-        byte[]? recorded = parent is null ? null : Header.GetNextConsensusScript(Snapshot, parent);
-        return recorded is not null && recorded.AsSpan().SequenceEqual(script) ? [] : script;
-    }
-
-    /// <summary>
-    /// Verifies the witness of <paramref name="block"/> the way this node verifies the witness of a
-    /// block it receives, against the state of the parent block. It is the check the producer runs
-    /// before it sends a block: a form that the node itself would not accept is never sent.
-    /// </summary>
-    /// <param name="block">The block whose witness is checked.</param>
-    /// <returns><see langword="true"/> if the node accepts the witness; otherwise, <see langword="false"/>.</returns>
-    private bool IsWitnessAccepted(Block block)
-    {
-        return block.Header.VerifyWitnesses(neoSystem.Settings, Snapshot, 3_00000000L, capGas: false);
+        if (Block.Header.Version == 0) return true;
+        TrimmedBlock prev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, Block.Header.PrevHash);
+        if (prev is null) return true;
+        TrimmedBlock prevPrev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, prev.Header.PrevHash);
+        return prevPrev is null || prev.Header.NextConsensus != prevPrev.Header.NextConsensus;
     }
 
     public Block CreateBlock()
@@ -206,36 +170,17 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         }
         Block.Header.Witness = sc.GetWitnesses()[0];
         Block.Transactions = TransactionHashes.Select(p => Transactions[p]).ToArray();
-        if (LeavesVerificationScriptOut) Block.Header.Witness = WithoutVerificationScript(Block);
-        return Block;
-    }
-
-    /// <summary>
-    /// Takes the verification script out of the witness of <paramref name="block"/> and checks the
-    /// result with <see cref="IsWitnessAccepted"/>. The signatures are kept exactly as they are, and
-    /// as the block hash does not cover the witness, the result is the same block in another form.
-    /// </summary>
-    /// <returns>The witness without the script, or the witness of <paramref name="block"/> unchanged
-    /// when this node does not accept the block in that form.</returns>
-    private Witness WithoutVerificationScript(Block block)
-    {
-        Witness explicitWitness = block.Header.Witness;
-        Witness implicitWitness = new()
+        if (!CarriesVerificationScript())
         {
-            InvocationScript = explicitWitness.InvocationScript,
-            VerificationScript = ReadOnlyMemory<byte>.Empty
-        };
-        block.Header.Witness = implicitWitness;
-        if (IsWitnessAccepted(block))
-        {
-            DBFTPlugin.PluginLogger?.Information("Block {Index}: sent without the verification script, it is taken from the headers of the chain instead", block.Index);
-            return implicitWitness;
+            // The script is the one the headers of the chain carry for this block. The hash of the block
+            // does not cover the witness, so it is the same block in another form.
+            Block.Header.Witness = new Witness
+            {
+                InvocationScript = Block.Header.Witness.InvocationScript,
+                VerificationScript = ReadOnlyMemory<byte>.Empty
+            };
         }
-
-        // Nothing is sent that this node would reject itself. Carrying the script is always allowed, so
-        // the block goes out in that form instead and the round does not have to fail over it.
-        DBFTPlugin.PluginLogger?.Warning("Block {Index}: this node does not accept the witness without a verification script, sending the block with the script", block.Index);
-        return explicitWitness;
+        return Block;
     }
 
     public ExtensiblePayload CreatePayload(ConsensusMessage message, ReadOnlyMemory<byte> invocationScript = default)
@@ -298,21 +243,16 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             Snapshot?.Dispose();
             Snapshot = neoSystem.GetSnapshotCache();
             uint height = NativeContract.Ledger.CurrentIndex(Snapshot);
-            UInt256 prevHash = NativeContract.Ledger.CurrentHash(Snapshot);
-            TrimmedBlock parent = NativeContract.Ledger.GetTrimmedBlock(Snapshot, prevHash);
-            _witnessScript = parent is null ? null : Header.GetNextConsensusScript(Snapshot, parent);
-            uint index = height + 1;
-            uint version = PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, index) ? 1u : 0u;
             Block = new Block
             {
                 Header = new Header
                 {
-                    PrevHash = prevHash,
+                    PrevHash = NativeContract.Ledger.CurrentHash(Snapshot),
                     MerkleRoot = null!,
-                    Index = index,
-                    Version = version,
-                    NextConsensus = CreateNextConsensus(version, prevHash,
-                        NeoToken.ShouldRefreshCommittee(index, neoSystem.Settings.CommitteeMembersCount) ?
+                    Index = height + 1,
+                    Version = PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, height + 1) ? 1u : 0u,
+                    NextConsensus = Contract.GetBFTAddress(
+                        NeoToken.ShouldRefreshCommittee(height + 1, neoSystem.Settings.CommitteeMembersCount) ?
                         NativeContract.NEO.ComputeNextBlockValidators(Snapshot, neoSystem.Settings) :
                         NativeContract.NEO.GetNextBlockValidators(Snapshot, neoSystem.Settings.ValidatorsCount)),
                     Witness = null!
@@ -324,9 +264,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             Validators = NativeContract.NEO.GetNextBlockValidators(Snapshot, neoSystem.Settings.ValidatorsCount);
             if (_witnessSize == 0 || (pv != null && pv.Length != Validators.Length))
             {
-                // Compute the expected size of the witness. It is the size of the witness that carries
-                // the script, whether or not the witness then leaves the script out: every node estimates
-                // the block with the same number.
+                // Compute the expected size of the witness
                 using ScriptBuilder sb = new(65 * M + 34 * Validators.Length + 64); // 64 is extra space
                 var buf = new byte[64];
                 for (int x = 0; x < M; x++)
@@ -403,7 +341,9 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         Block.Header.Timestamp = reader.ReadUInt64();
         Block.Header.Nonce = reader.ReadUInt64();
         Block.Header.PrimaryIndex = reader.ReadByte();
-        Block.Header.NextConsensus = reader.ReadVarMemory(Header.MaxNextConsensusSize).ToArray();
+        Block.Header.NextConsensus = reader.ReadSerializable<UInt160>();
+        if (Block.NextConsensus.Equals(UInt160.Zero))
+            Block.Header.NextConsensus = null;
         ViewNumber = reader.ReadByte();
         TransactionHashes = reader.ReadSerializableArray<UInt256>(ushort.MaxValue);
         Transaction[] transactions = reader.ReadSerializableArray<Transaction>(ushort.MaxValue);
@@ -429,7 +369,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         writer.Write(Block.Timestamp);
         writer.Write(Block.Nonce);
         writer.Write(Block.PrimaryIndex);
-        writer.WriteVarBytes(Block.NextConsensus);
+        writer.Write(Block.NextConsensus ?? UInt160.Zero);
         writer.Write(ViewNumber);
         writer.Write(TransactionHashes ?? Array.Empty<UInt256>());
         writer.Write(Transactions?.Values.ToArray() ?? Array.Empty<Transaction>());
