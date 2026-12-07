@@ -20,6 +20,7 @@ using Neo.Plugins.ApplicationLogs.Store.Models;
 using Neo.Plugins.RpcServer;
 using Neo.SmartContract;
 using Neo.SmartContract.Native;
+using Neo.VM.Types;
 using System.Numerics;
 using static System.IO.Path;
 
@@ -360,6 +361,27 @@ public class LogReader : Plugin
         };
     }
 
+    /// <summary>
+    /// Converts stack items to JSON one by one, so an item that cannot be serialized is reported
+    /// in place with the real reason instead of hiding the remaining items.
+    /// </summary>
+    private static JArray StackToJArray(IEnumerable<StackItem> items, int maxSize)
+    {
+        JArray array = [];
+        foreach (var item in items)
+        {
+            try
+            {
+                array.Add(item.ToJson(maxSize));
+            }
+            catch (Exception ex)
+            {
+                array.Add("error: " + ex.Message);
+            }
+        }
+        return array;
+    }
+
     private JObject? TransactionToJObject(UInt256 txHash)
     {
         var appLog = _neostore.GetTransactionLog(txHash);
@@ -375,14 +397,7 @@ public class LogReader : Plugin
             ["gasconsumed"] = appLog.GasConsumed.ToString()
         };
 
-        try
-        {
-            trigger["stack"] = appLog.Stack.Select(s => s.ToJson(ApplicationLogsSettings.Default.MaxStackSize)).ToArray();
-        }
-        catch (Exception ex)
-        {
-            trigger["exception"] = ex.Message;
-        }
+        trigger["stack"] = StackToJArray(appLog.Stack, ApplicationLogsSettings.Default.MaxStackSize);
 
         trigger["notifications"] = appLog.Notifications.Select(s =>
         {
@@ -392,20 +407,11 @@ public class LogReader : Plugin
                 ["eventname"] = s.EventName
             };
 
-            try
+            notification["state"] = new JObject()
             {
-                var state = new JObject()
-                {
-                    ["type"] = "Array",
-                    ["value"] = s.State.Select(ss => ss.ToJson()).ToArray()
-                };
-
-                notification["state"] = state;
-            }
-            catch (InvalidOperationException)
-            {
-                notification["state"] = "error: recursive reference";
-            }
+                ["type"] = "Array",
+                ["value"] = StackToJArray(s.State, StackItemExtensions.MaxToJsonSize)
+            };
 
             return notification;
         }).ToArray();
@@ -454,14 +460,7 @@ public class LogReader : Plugin
             ["vmstate"] = blockExecutionModel.VmState,
             ["gasconsumed"] = blockExecutionModel.GasConsumed.ToString()
         };
-        try
-        {
-            trigger["stack"] = blockExecutionModel.Stack.Select(q => q.ToJson(ApplicationLogsSettings.Default.MaxStackSize)).ToArray();
-        }
-        catch (Exception ex)
-        {
-            trigger["exception"] = ex.Message;
-        }
+        trigger["stack"] = StackToJArray(blockExecutionModel.Stack, ApplicationLogsSettings.Default.MaxStackSize);
 
         trigger["notifications"] = blockExecutionModel.Notifications.Select(s =>
         {
@@ -470,20 +469,13 @@ public class LogReader : Plugin
                 ["contract"] = s.ScriptHash.ToString(),
                 ["eventname"] = s.EventName
             };
-            try
-            {
-                var state = new JObject()
-                {
-                    ["type"] = "Array",
-                    ["value"] = s.State.Select(ss => ss.ToJson()).ToArray()
-                };
 
-                notification["state"] = state;
-            }
-            catch (InvalidOperationException)
+            notification["state"] = new JObject()
             {
-                notification["state"] = "error: recursive reference";
-            }
+                ["type"] = "Array",
+                ["value"] = StackToJArray(s.State, StackItemExtensions.MaxToJsonSize)
+            };
+
             return notification;
         }).ToArray();
 

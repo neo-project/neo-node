@@ -13,6 +13,9 @@ using Moq;
 using Neo.Json;
 using Neo.Network.RPC.Models;
 using Neo.SmartContract;
+using Neo.VM;
+using Neo.VM.Types;
+using VMArray = Neo.VM.Types.Array;
 
 namespace Neo.Network.RPC.Tests;
 
@@ -99,6 +102,44 @@ public class UT_RpcModels
             .Result;
         var item = RpcInvokeResult.FromJson((JObject)json);
         Assert.AreEqual(json.ToString(), item.ToJson().ToString());
+    }
+
+    [TestMethod()]
+    public void TestRpcInvokeResultReportsUnserializableItem()
+    {
+        // Deeper than the JSON nesting limit, but a perfectly valid VM stack item.
+        StackItem deep = new VMArray();
+        for (var i = 0; i < 40; i++) deep = new VMArray([deep]);
+
+        var result = new RpcInvokeResult
+        {
+            Script = "",
+            State = VMState.HALT,
+            GasConsumed = 1,
+            Stack = [deep, new Integer(7)],
+        };
+
+        var json = result.ToJson();
+        var stack = (JArray)json["stack"];
+        Assert.HasCount(2, stack);
+        Assert.StartsWith("error: ", stack[0].AsString());
+        StringAssert.Contains(stack[0].AsString(), "nesting");
+        Assert.AreEqual("7", stack[1]["value"].AsString());
+
+        // One unserializable item must not discard the whole stack.
+        var parsed = RpcInvokeResult.FromJson(json);
+        Assert.HasCount(2, parsed.Stack);
+        Assert.AreEqual(7, (long)parsed.Stack[1].GetInteger());
+    }
+
+    [TestMethod()]
+    public void TestStackItemFromJsonKeepsPositionOfUnserializableEntry()
+    {
+        var json = (JObject)JToken.Parse("""{"type":"Array","value":[{"type":"Integer","value":"1"},"error: Max size reached."]}""");
+        var item = (VMArray)Utility.StackItemFromJson(json);
+        Assert.AreEqual(2, item.Count);
+        Assert.AreEqual(1, (long)item[0].GetInteger());
+        Assert.AreEqual(StackItemType.Any, item[1].Type);
     }
 
     [TestMethod()]

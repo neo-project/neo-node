@@ -249,43 +249,52 @@ public static class Utility
         };
     }
 
-    public static StackItem StackItemFromJson(JObject json)
+    public static StackItem StackItemFromJson(JObject json) => StackItemFromJson((JToken)json);
+
+    /// <summary>
+    /// Converts a stack item JSON token into a <see cref="StackItem"/>.
+    /// A node reports an item it cannot serialize as an error string instead of an object.
+    /// Such an entry carries no value, so it becomes <see cref="StackItem.Null"/> and the
+    /// remaining items keep their position.
+    /// </summary>
+    public static StackItem StackItemFromJson(JToken json)
     {
-        StackItemType type = json["type"].GetEnum<StackItemType>();
+        if (json is not JObject obj) return StackItem.Null;
+        StackItemType type = obj["type"].GetEnum<StackItemType>();
         switch (type)
         {
             case StackItemType.Boolean:
-                return json["value"].GetBoolean() ? StackItem.True : StackItem.False;
+                return obj["value"].GetBoolean() ? StackItem.True : StackItem.False;
             case StackItemType.Buffer:
-                return new Buffer(Convert.FromBase64String(json["value"].AsString()));
+                return new Buffer(Convert.FromBase64String(obj["value"].AsString()));
             case StackItemType.ByteString:
-                return new ByteString(Convert.FromBase64String(json["value"].AsString()));
+                return new ByteString(Convert.FromBase64String(obj["value"].AsString()));
             case StackItemType.Integer:
-                return BigInteger.Parse(json["value"].AsString());
+                return BigInteger.Parse(obj["value"].AsString());
             case StackItemType.Array:
                 Array array = new();
-                foreach (JObject item in (JArray)json["value"])
+                foreach (var item in (JArray)obj["value"])
                     array.Add(StackItemFromJson(item));
                 return array;
             case StackItemType.Struct:
                 Struct @struct = new();
-                foreach (JObject item in (JArray)json["value"])
+                foreach (var item in (JArray)obj["value"])
                     @struct.Add(StackItemFromJson(item));
                 return @struct;
             case StackItemType.Map:
                 Map map = new();
-                foreach (var item in (JArray)json["value"])
+                foreach (var item in (JArray)obj["value"])
                 {
-                    PrimitiveType key = (PrimitiveType)StackItemFromJson((JObject)item["key"]);
-                    map[key] = StackItemFromJson((JObject)item["value"]);
+                    PrimitiveType key = (PrimitiveType)StackItemFromJson(item["key"]);
+                    map[key] = StackItemFromJson(item["value"]);
                 }
                 return map;
             case StackItemType.Pointer:
-                return new Pointer(Script.Empty, (int)json["value"].AsNumber());
+                return new Pointer(Script.Empty, (int)obj["value"].AsNumber());
             case StackItemType.InteropInterface:
-                return new InteropInterface(json);
+                return new InteropInterface(obj);
             default:
-                return json["value"]?.AsString() ?? StackItem.Null;
+                return obj["value"]?.AsString() ?? StackItem.Null;
         }
     }
 

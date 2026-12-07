@@ -44,15 +44,21 @@ public class RpcInvokeResult
         if (!string.IsNullOrEmpty(Exception))
             json["exception"] = Exception;
 
-        try
+        // Report each item that cannot be serialized in place, so one bad item does not
+        // hide the rest of the stack nor replace it with a misleading reason.
+        var stack = new JArray();
+        foreach (var item in Stack)
         {
-            json["stack"] = new JArray(Stack.Select(p => p.ToJson()));
+            try
+            {
+                stack.Add(item.ToJson());
+            }
+            catch (Exception ex)
+            {
+                stack.Add("error: " + ex.Message);
+            }
         }
-        catch (InvalidOperationException)
-        {
-            // ContractParameter.ToJson() may cause InvalidOperationException
-            json["stack"] = "error: recursive reference";
-        }
+        json["stack"] = stack;
 
         if (!string.IsNullOrEmpty(Tx)) json["tx"] = Tx;
         return json;
@@ -68,11 +74,9 @@ public class RpcInvokeResult
             Exception = json["exception"]?.AsString(),
             Session = json["session"]?.AsString()
         };
-        try
-        {
-            invokeScriptResult.Stack = ((JArray)json["stack"]).Select(p => Utility.StackItemFromJson((JObject)p)).ToArray();
-        }
-        catch { }
+        invokeScriptResult.Stack = json["stack"] is JArray stack
+            ? [.. stack.Select(Utility.StackItemFromJson)]
+            : [];
         invokeScriptResult.Tx = json["tx"]?.AsString();
         return invokeScriptResult;
     }
