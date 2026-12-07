@@ -66,18 +66,18 @@ public class RpcInvokeResult
 
     public static RpcInvokeResult FromJson(JObject json)
     {
-        var invokeScriptResult = new RpcInvokeResult()
+        var invokeScriptResult = new RpcInvokeResult
         {
             Script = json["script"].AsString(),
             State = json["state"].GetEnum<VMState>(),
             GasConsumed = long.Parse(json["gasconsumed"].AsString()),
             Exception = json["exception"]?.AsString(),
-            Session = json["session"]?.AsString()
+            Session = json["session"]?.AsString(),
+            Stack = json["stack"] is JArray stack
+                ? [.. stack.Select(Utility.StackItemFromJson)]
+                : [],
+            Tx = json["tx"]?.AsString()
         };
-        invokeScriptResult.Stack = json["stack"] is JArray stack
-            ? [.. stack.Select(Utility.StackItemFromJson)]
-            : [];
-        invokeScriptResult.Tx = json["tx"]?.AsString();
         return invokeScriptResult;
     }
 }
