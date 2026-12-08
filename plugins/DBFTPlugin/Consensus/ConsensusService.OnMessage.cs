@@ -48,14 +48,6 @@ partial class ConsensusService
             }
             return;
         }
-        // RecoveryMessage compacts signatures but rebuilds this envelope with the canonical range.
-        // Accepting another range would make the original witness unverifiable on recovery.
-        if (payload.ValidBlockStart != 0 || payload.ValidBlockEnd != message.BlockIndex)
-        {
-            DBFTPlugin.PluginLogger?.Warning("Invalid consensus payload validity range: start={ValidBlockStart} end={ValidBlockEnd} expectedEnd={ExpectedEnd}",
-                payload.ValidBlockStart, payload.ValidBlockEnd, message.BlockIndex);
-            return;
-        }
         if (message.ValidatorIndex >= context.Validators.Length) return;
         if (payload.Sender != Contract.CreateSignatureRedeemScript(context.Validators[message.ValidatorIndex]).ToScriptHash()) return;
         context.LastSeenMessage[context.Validators[message.ValidatorIndex]] = message.BlockIndex;
