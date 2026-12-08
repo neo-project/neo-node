@@ -19,6 +19,8 @@
         "MaxRequestBodySize": 1048576,
         "MaxBatchSize": 10,
         "MaxItemResponseSize": 102400,
+        "MaxResultStackSize": 2147483647,
+        "MaxNotificationsSize": 2147483647,
         "MaxConcurrentConnections": 40,
         "MaxIteratorResultItems": 100,
         "MaxStackSize": 65535,
