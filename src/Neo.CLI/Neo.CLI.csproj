@@ -12,11 +12,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Neo" Version="3.11.3" />
+    <PackageReference Include="Neo" Version="3.11.3" Condition="'$(NeoProjectPath)' == ''" />
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="$(NeoProjectPath)" Condition="'$(NeoProjectPath)' != ''" />
     <ProjectReference Include="..\Neo.ConsoleService\Neo.ConsoleService.csproj" />
   </ItemGroup>
 

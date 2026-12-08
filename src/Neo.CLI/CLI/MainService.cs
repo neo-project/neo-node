@@ -430,6 +430,18 @@ public partial class MainService : ConsoleServiceBase, IWalletProvider
 
         await ImportBlocksFromFile(verifyImport);
 
+        var stopText = Environment.GetEnvironmentVariable("NEO_IMPORT_STOP_HEIGHT");
+        if (!string.IsNullOrWhiteSpace(stopText))
+        {
+            uint stopHeight = uint.Parse(stopText);
+            uint persistedHeight = NativeContract.Ledger.CurrentIndex(NeoSystem.StoreView);
+            if (persistedHeight != stopHeight)
+                throw new InvalidOperationException($"Expected stop height {stopHeight}, found {persistedHeight}");
+            Stop();
+            File.WriteAllText("import-stopped.txt", $"{DateTimeOffset.UtcNow:O},{persistedHeight}{Environment.NewLine}");
+            Environment.Exit(0);
+        }
+
         NeoSystem.StartNode(new ChannelsConfig
         {
             Tcp = new IPEndPoint(IPAddress.Any, Settings.Default.P2P.Port),

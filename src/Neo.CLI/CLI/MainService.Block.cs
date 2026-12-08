@@ -203,6 +203,12 @@ partial class MainService
     /// <returns>A task representing the asynchronous import operation.</returns>
     private async Task ImportBlocksFromFile(bool verifyImport)
     {
+        var stopText = Environment.GetEnvironmentVariable("NEO_IMPORT_STOP_HEIGHT");
+        uint? stopHeight = string.IsNullOrWhiteSpace(stopText) ? null
+            : uint.TryParse(stopText, out var parsedStop) ? parsedStop
+            : throw new ArgumentException($"Invalid NEO_IMPORT_STOP_HEIGHT: {stopText}");
+        uint lastLoggedHeight = NativeContract.Ledger.CurrentIndex(NeoSystem.StoreView);
+        File.AppendAllText("import-progress.csv", $"{DateTimeOffset.UtcNow:O},{lastLoggedHeight}{Environment.NewLine}");
         using (var blocksBeingImported = GetBlocksFromFile().GetEnumerator())
         {
             while (true)
@@ -211,12 +217,22 @@ partial class MainService
                 for (var i = 0; i < 10; i++)
                 {
                     if (!blocksBeingImported.MoveNext()) break;
+                    if (stopHeight.HasValue && blocksBeingImported.Current.Index > stopHeight.Value) break;
                     blocksToImport.Add(blocksBeingImported.Current);
                 }
                 if (blocksToImport.Count == 0) break;
                 await NeoSystem.Blockchain.Ask<Blockchain.ImportCompleted>(new Blockchain.Import(blocksToImport, verifyImport));
                 if (NeoSystem is null) return;
+                uint height = NativeContract.Ledger.CurrentIndex(NeoSystem.StoreView);
+                if (height >= lastLoggedHeight + 10_000 || (stopHeight.HasValue && height == stopHeight.Value))
+                {
+                    File.AppendAllText("import-progress.csv", $"{DateTimeOffset.UtcNow:O},{height}{Environment.NewLine}");
+                    lastLoggedHeight = height;
+                }
+                if (stopHeight.HasValue && height == stopHeight.Value) break;
             }
         }
+        if (stopHeight.HasValue && NativeContract.Ledger.CurrentIndex(NeoSystem.StoreView) != stopHeight.Value)
+            throw new InvalidOperationException($"Import ended before target {stopHeight.Value}");
     }
 }
