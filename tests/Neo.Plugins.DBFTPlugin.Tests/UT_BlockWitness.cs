@@ -36,10 +36,10 @@ using ECPoint = Neo.Cryptography.ECC.ECPoint;
 namespace Neo.Plugins.DBFTPlugin.Tests;
 
 /// <summary>
-/// Covers the producing side of the witness rule the <c>Iara</c> hardfork introduces: from the height it is
-/// activated on, the witness of a block leaves its verification script out when the consensus nodes of the
-/// block are the ones of the block before it, and carries it when they are not. Before that it always
-/// carries it.
+/// Covers the producing side of the witness rule the <c>Iara</c> hardfork introduces: from the height it
+/// is activated on, blocks are of version 1, whose witness leaves its verification script out when the
+/// consensus nodes of the block are the ones of the block before it, and carries it when they are not or
+/// when the block before it is of version 0. Before that, blocks are of version 0 and always carry it.
 /// </summary>
 [TestClass]
 public class UT_BlockWitness : TestKit
@@ -153,12 +153,13 @@ public class UT_BlockWitness : TestKit
     /// A block that the consensus did not produce, for the chains the tests need. Only the fields of its
     /// header are read afterwards, never its witness.
     /// </summary>
-    private static Block CraftBlock(uint index, UInt256 prevHash, ulong timestamp, UInt160 nextConsensus)
+    private static Block CraftBlock(uint index, UInt256 prevHash, ulong timestamp, UInt160 nextConsensus, uint version = 0)
     {
         return new Block
         {
             Header = new Header
             {
+                Version = version,
                 PrevHash = prevHash,
                 MerkleRoot = MerkleTree.ComputeRoot(System.Array.Empty<UInt256>()),
                 Timestamp = timestamp,
@@ -217,8 +218,9 @@ public class UT_BlockWitness : TestKit
             using ConsensusContext context = CreateContext();
 
             // The consensus nodes of this block are the ones of the block before it, but Iara is not
-            // active at its height: the witness carries the script.
+            // active at its height: the block is of version 0 and the witness carries the script.
             Assert.AreEqual(2u, context.Block.Index);
+            Assert.AreEqual(0u, context.Block.Header.Version, $"Iara at {iaraAt}");
 
             Block block = context.CreateBlock();
 
@@ -230,8 +232,8 @@ public class UT_BlockWitness : TestKit
     [TestMethod]
     public void CreateBlock_FirstBlock_CarriesTheVerificationScript()
     {
-        // There is no block before the genesis block, so there is nothing to compare the consensus
-        // nodes of the block with: its witness carries the script.
+        // The block before the first one is the genesis block, of version 0: the first version 1 block
+        // carries the script, and so does every version 0 block.
         foreach (uint iaraAt in new[] { uint.MaxValue, 1u })
         {
             ActivateIara(iaraAt);
@@ -239,6 +241,7 @@ public class UT_BlockWitness : TestKit
 
             Block block = context.CreateBlock();
 
+            Assert.AreEqual(iaraAt == 1 ? 1u : 0u, block.Header.Version, $"Iara at {iaraAt}");
             Assert.AreSequenceEqual(ExpectedScript(context), block.Header.Witness.VerificationScript.ToArray());
             Assert.IsTrue(IsAccepted(block, context), $"Iara at {iaraAt}");
         }
@@ -249,10 +252,11 @@ public class UT_BlockWitness : TestKit
     {
         ActivateIara(1);
 
-        // The first block carries the script, as there is nothing to compare its consensus nodes with.
+        // The first version 1 block carries the script, as the block before it is of version 0.
         using (ConsensusContext first = CreateContext())
         {
             Block block = first.CreateBlock();
+            Assert.AreEqual(1u, block.Header.Version);
             Assert.AreSequenceEqual(ExpectedScript(first), block.Header.Witness.VerificationScript.ToArray());
             Persist(block);
         }
@@ -260,6 +264,7 @@ public class UT_BlockWitness : TestKit
         // The second one leaves it out: its consensus nodes are the ones of the block before it.
         using ConsensusContext context = CreateContext();
         Assert.AreEqual(2u, context.Block.Index);
+        Assert.AreEqual(1u, context.Block.Header.Version);
 
         Block second = context.CreateBlock();
 
@@ -291,12 +296,13 @@ public class UT_BlockWitness : TestKit
             genesis = NativeContract.Ledger.GetHeader(snapshot, 0u);
         }
         UInt160 other = Contract.CreateSignatureRedeemScript(s_keys[0].PublicKey).ToScriptHash();
-        Block first = CraftBlock(1, genesis.Hash, genesis.Timestamp + 1, other);
-        Block second = CraftBlock(2, first.Hash, first.Timestamp + 1, consensus);
+        Block first = CraftBlock(1, genesis.Hash, genesis.Timestamp + 1, other, version: 1);
+        Block second = CraftBlock(2, first.Hash, first.Timestamp + 1, consensus, version: 1);
         Persist(first, second);
 
         using ConsensusContext context = CreateContext();
         Assert.AreEqual(3u, context.Block.Index);
+        Assert.AreEqual(1u, context.Block.Header.Version);
 
         Block block = context.CreateBlock();
 

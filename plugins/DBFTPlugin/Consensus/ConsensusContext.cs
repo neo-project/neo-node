@@ -143,16 +143,18 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     }
 
     /// <summary>
-    /// Whether the witness of the block being produced has to carry its verification script. From the
-    /// height the <c>Iara</c> hardfork is activated on, it leaves it out when the consensus nodes of the
-    /// block are the ones of the block before it: the headers of the chain then carry the script for the
-    /// witness of this block, and it does not have to travel in the block. Before that it always carries it.
+    /// Whether the witness of the block being produced has to carry its verification script. A version 0
+    /// block always carries it. A version 1 block carries it when it is the first one of the chain, or
+    /// when it is the first one signed by a new validator set: the consensus nodes of the block before it
+    /// are not the ones of the block before that. Every other version 1 block leaves it out, and the
+    /// headers of the chain carry the script for its witness instead.
     /// </summary>
     private bool CarriesVerificationScript()
     {
-        if (!PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, Block.Header.Index)) return true;
+        if (Block.Header.Version == 0) return true;
         TrimmedBlock prev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, Block.Header.PrevHash);
         if (prev is null) return true;
+        if (prev.Header.Version == 0) return true;
         TrimmedBlock prevPrev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, prev.Header.PrevHash);
         return prevPrev is null || prev.Header.NextConsensus != prevPrev.Header.NextConsensus;
     }
@@ -247,6 +249,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             {
                 Header = new Header
                 {
+                    Version = PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, height + 1) ? 1u : 0u,
                     PrevHash = NativeContract.Ledger.CurrentHash(Snapshot),
                     MerkleRoot = null!,
                     Index = height + 1,

@@ -98,9 +98,11 @@ public class UT_BlockWitness_Chain : TestKit
             Timeout, TimeSpan.FromMilliseconds(200), CancellationToken.None);
         chain.ActorSystem.Stop(consensus);
 
-        // Every block is persisted in sequence. Before the activation height the blocks carry the script in
-        // their witness. From the activation height on they leave it out, as the consensus nodes are the
-        // ones of the block before them: the node takes the script from the last block that carried it.
+        // Every block is persisted in sequence. Before the activation height the blocks are of version 0
+        // and carry the script in their witness. From the activation height on they are of version 1: the
+        // first one carries the script, as the block before it is of version 0, and the ones after it
+        // leave it out, as the consensus nodes are the ones of the block before them: the node takes the
+        // script from the last block that carried it.
         using (var snapshot = chain.GetSnapshotCache())
         {
             UInt256 hash = NativeContract.Ledger.CurrentHash(snapshot);
@@ -113,9 +115,10 @@ public class UT_BlockWitness_Chain : TestKit
                 Assert.AreEqual(index, block.Index);
                 bool activated = PolicyContract.IsHardforkEnabled(protocol, snapshot, Hardfork.HF_Iara, index);
                 Assert.AreEqual(index >= Activation, activated, $"rule at {index}");
+                Assert.AreEqual(activated ? 1u : 0u, block.Header.Version, $"version at {index}");
                 Assert.AreEqual(nextConsensus, block.NextConsensus, $"block {index}");
 
-                if (activated)
+                if (index > Activation)
                     Assert.IsTrue(block.Header.Witness.VerificationScript.IsEmpty, $"block {index}");
                 else
                     Assert.AreSequenceEqual(script, block.Header.Witness.VerificationScript.ToArray(), $"block {index}");
