@@ -9,12 +9,15 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.Extensions;
 using Neo.Json;
 using Neo.Ledger;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Persistence.Providers;
+using Neo.Plugins.RpcServer.Model;
 using Neo.Plugins.Trackers;
+using Neo.Plugins.Trackers.NEP_11;
 using Neo.Plugins.Trackers.NEP_17;
 using Neo.SmartContract;
 using Neo.VM.Types;
@@ -113,6 +116,44 @@ public class UT_TrackerBase
     }
 
     [TestMethod]
+    public void TransferQueriesIncludeTheEndTimestamp()
+    {
+        using var store = new MemoryStore();
+        using var tracker = new FakeTracker(store, null);
+        var user = Address(1);
+        tracker.ResetBatch();
+        foreach (ulong timestamp in new ulong[] { 5, 6, 7, ulong.MaxValue })
+            tracker.PutRecord(0xea, new Nep17TransferKey(user, timestamp, Address(3), 0), Transfer());
+        tracker.PutRecord(0xea, new Nep17TransferKey(Address(2), 6, Address(3), 0), Transfer());
+        tracker.PutRecord(0xfa, new Nep11TransferKey(user, 6, Address(3), new byte[] { 1, 2, 3 }, 0), Transfer());
+        tracker.Commit();
+
+        CollectionAssert.AreEqual(new ulong[] { 6 }, Timestamps(tracker.Query<Nep17TransferKey, TokenTransfer>(0xea, user, 6, 6)));
+        CollectionAssert.AreEqual(new ulong[] { 5, 6 }, Timestamps(tracker.Query<Nep17TransferKey, TokenTransfer>(0xea, user, 5, 6)));
+        CollectionAssert.AreEqual(new ulong[] { 6, 7 }, Timestamps(tracker.Query<Nep17TransferKey, TokenTransfer>(0xea, user, 6, 7)));
+        CollectionAssert.AreEqual(new ulong[] { 5, 6, 7, ulong.MaxValue },
+            Timestamps(tracker.Query<Nep17TransferKey, TokenTransfer>(0xea, user, 0, ulong.MaxValue)));
+        Assert.IsEmpty(tracker.Query<Nep17TransferKey, TokenTransfer>(0xea, user, 8, 9));
+        Assert.HasCount(1, tracker.Query<Nep11TransferKey, TokenTransfer>(0xfa, user, 6, 6));
+    }
+
+    [TestMethod]
+    public void GetNep17TransfersReturnsTransfersAtTheEndTimestamp()
+    {
+        using var store = new MemoryStore();
+        using var system = CreateSystem();
+        var user = Address(1);
+        store.Put(new byte[] { 0xea }.Concat(new Nep17TransferKey(user, 1000, Address(3), 0).ToArray()).ToArray(),
+            Transfer().ToArray());
+        using var tracker = new Nep17Tracker(store, 100, true, system);
+        var address = new Address(user, system.Settings.AddressVersion);
+
+        Assert.HasCount(1, (JArray)tracker.GetNep17Transfers(address, 1000, 1000)["received"]!);
+        Assert.HasCount(1, (JArray)tracker.GetNep17Transfers(address, 1, 1000)["received"]!);
+        Assert.IsEmpty((JArray)tracker.GetNep17Transfers(address, 1, 999)["received"]!);
+    }
+
+    [TestMethod]
     public void TransferJsonReportsZeroAddressAsNull()
     {
         using var store = new MemoryStore();
@@ -139,6 +180,16 @@ public class UT_TrackerBase
         value.UserScriptHash = Address(5);
         var withUser = tracker.ToJsonObject(key, value);
         Assert.AreEqual(Address(5).ToAddress(system.Settings.AddressVersion), withUser["transferaddress"]!.AsString());
+    }
+
+    private static TokenTransfer Transfer()
+    {
+        return new TokenTransfer { UserScriptHash = Address(4), BlockIndex = 1, TxHash = UInt256.Zero, Amount = 1 };
+    }
+
+    private static ulong[] Timestamps<TKey>(IEnumerable<(TKey key, TokenTransfer val)> transfers) where TKey : TokenTransferKey
+    {
+        return transfers.Select(p => p.key.TimestampMS).ToArray();
     }
 
     private static NeoSystem CreateSystem()
