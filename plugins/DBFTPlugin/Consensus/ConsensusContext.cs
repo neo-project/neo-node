@@ -65,6 +65,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     public StoreCache Snapshot { get; private set; }
     private ECPoint _myPublicKey;
     private int _witnessSize;
+    private int _witnessSizeWithoutScript;
     private readonly NeoSystem neoSystem;
     private readonly DbftSettings dbftSettings;
     private readonly ISigner _signer;
@@ -266,17 +267,25 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             Validators = NativeContract.NEO.GetNextBlockValidators(Snapshot, neoSystem.Settings.ValidatorsCount);
             if (_witnessSize == 0 || (pv != null && pv.Length != Validators.Length))
             {
-                // Compute the expected size of the witness
+                // Compute the expected size of the witness, with and without its verification script:
+                // a version 1 block leaves the script out when the consensus nodes are the ones of the
+                // block before it, and the size the consensus expects has to follow the form.
                 using ScriptBuilder sb = new(65 * M + 34 * Validators.Length + 64); // 64 is extra space
                 var buf = new byte[64];
                 for (int x = 0; x < M; x++)
                 {
                     sb.EmitPush(buf);
                 }
+                var invocation = sb.ToArray();
                 _witnessSize = new Witness
                 {
-                    InvocationScript = sb.ToArray(),
+                    InvocationScript = invocation,
                     VerificationScript = Contract.CreateMultiSigRedeemScript(M, Validators)
+                }.Size;
+                _witnessSizeWithoutScript = new Witness
+                {
+                    InvocationScript = invocation,
+                    VerificationScript = ReadOnlyMemory<byte>.Empty
                 }.Size;
             }
             MyIndex = -1;

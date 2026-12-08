@@ -316,6 +316,34 @@ public class UT_BlockWitness : TestKit
     }
 
     /// <summary>
+    /// The size the consensus expects of a block is the size of the block it produces: a version 1 block
+    /// that leaves the verification script out is smaller, so a primary must not stop adding transactions
+    /// early, and a backup must not reject a proposal that fits.
+    /// </summary>
+    [TestMethod]
+    public void ExpectedBlockSize_IsTheSizeOfTheBlockProduced()
+    {
+        ActivateIara(1);
+
+        // The first version 1 block carries the script.
+        using (ConsensusContext first = CreateContext())
+        {
+            Block block = first.CreateBlock();
+            Assert.IsFalse(block.Header.Witness.VerificationScript.IsEmpty);
+            Assert.AreEqual(block.Size, first.GetExpectedBlockSize());
+            Persist(block);
+        }
+
+        // The second one leaves it out: the size the consensus expects follows the form.
+        using ConsensusContext context = CreateContext();
+        Assert.AreEqual(2u, context.Block.Index);
+
+        Block second = context.CreateBlock();
+        Assert.IsTrue(second.Header.Witness.VerificationScript.IsEmpty);
+        Assert.AreEqual(second.Size, context.GetExpectedBlockSize());
+    }
+
+    /// <summary>
     /// Whatever the state of the chain, the producer never sends a block its own node would reject:
     /// the block is verified the way a node that receives it verifies it, after travelling over the wire.
     /// </summary>
