@@ -62,4 +62,19 @@ public static class Extensions
             yield return (key.AsSerializable<TKey>(1), value.AsSerializable<TValue>());
         }
     }
+
+    /// <summary>
+    /// Same range as <see cref="FindRange"/>, but returns the entries from <paramref name="endKey"/> down to
+    /// <paramref name="startKey"/>.
+    /// </summary>
+    public static IEnumerable<(TKey, TValue)> FindRangeBackward<TKey, TValue>(this IStore db, byte[] startKey, byte[] endKey)
+        where TKey : ISerializable, new()
+        where TValue : class, ISerializable, new()
+    {
+        foreach (var (key, value) in db.Find(endKey, SeekDirection.Backward))
+        {
+            if (key.AsSpan().SequenceCompareTo(startKey) < 0) break;
+            yield return (key.AsSerializable<TKey>(1), value.AsSerializable<TValue>());
+        }
+    }
 }

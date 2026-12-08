@@ -56,7 +56,8 @@ abstract class TrackerBase : IDisposable
         _levelDbSnapshot?.Commit();
     }
 
-    public IEnumerable<(TKey key, TValue val)> QueryTransfers<TKey, TValue>(byte dbPrefix, UInt160 userScriptHash, ulong startTime, ulong endTime)
+    public IEnumerable<(TKey key, TValue val)> QueryTransfers<TKey, TValue>(byte dbPrefix, UInt160 userScriptHash, ulong startTime, ulong endTime,
+        SeekDirection direction = SeekDirection.Forward)
             where TKey : ISerializable, new()
             where TValue : class, ISerializable, new()
     {
@@ -72,8 +73,11 @@ abstract class TrackerBase : IDisposable
             startTimeBytes = BitConverter.GetBytes(startTime);
             endTimeBytes = BitConverter.GetBytes(endTime);
         }
-        var transferPairs = _db.FindRange<TKey, TValue>(prefix.Concat(startTimeBytes).ToArray(), prefix.Concat(endTimeBytes).ToArray());
-        return transferPairs;
+        var startKey = prefix.Concat(startTimeBytes).ToArray();
+        var endKey = prefix.Concat(endTimeBytes).ToArray();
+        return direction == SeekDirection.Backward
+            ? _db.FindRangeBackward<TKey, TValue>(startKey, endKey)
+            : _db.FindRange<TKey, TValue>(startKey, endKey);
     }
 
     protected static byte[] Key(byte prefix, ISerializable key)

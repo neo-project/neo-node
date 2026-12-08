@@ -330,7 +330,9 @@ class Nep11Tracker : TrackerBase
 
     private void AddNep11Transfers(byte dbPrefix, UInt160 userScriptHash, ulong startTime, ulong endTime, JArray parentJArray)
     {
-        var transferPairs = QueryTransfers<Nep11TransferKey, TokenTransfer>(dbPrefix, userScriptHash, startTime, endTime).Take((int)_maxResults).ToList();
+        // Scan from endTime down so MaxResults keeps the newest transfers; Reverse keeps the ascending order of equal timestamps.
+        var transferPairs = QueryTransfers<Nep11TransferKey, TokenTransfer>(dbPrefix, userScriptHash, startTime, endTime, SeekDirection.Backward)
+            .Take((int)_maxResults).Reverse().ToList();
         foreach (var (key, value) in transferPairs.OrderByDescending(l => l.key.TimestampMS))
         {
             JObject transfer = ToJson(key, value);
