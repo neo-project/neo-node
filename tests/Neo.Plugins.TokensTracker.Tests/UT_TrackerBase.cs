@@ -154,6 +154,93 @@ public class UT_TrackerBase
     }
 
     [TestMethod]
+    public void TransferQueriesIncludeEveryKeySuffixAtTheEndTimestamp()
+    {
+        using var store = new MemoryStore();
+        using var tracker = new FakeTracker(store, null);
+        var user = Address(1);
+        tracker.ResetBatch();
+        tracker.PutRecord(0xea, new Nep17TransferKey(user, 5, Address(3), 0), Transfer());
+        tracker.PutRecord(0xea, new Nep17TransferKey(user, 6, Address(3), 0), Transfer());
+        tracker.PutRecord(0xea, new Nep17TransferKey(user, 6, Address(3), 7), Transfer());
+        tracker.PutRecord(0xea, new Nep17TransferKey(user, 6, Address(0xff), 2), Transfer());
+        tracker.PutRecord(0xea, new Nep17TransferKey(user, 7, Address(3), 0), Transfer());
+        tracker.PutRecord(0xfa, new Nep11TransferKey(user, 6, Address(3), new byte[] { 1 }, 0), Transfer());
+        tracker.PutRecord(0xfa, new Nep11TransferKey(user, 6, Address(3), new byte[] { 2, 2 }, 1), Transfer());
+        tracker.PutRecord(0xfa, new Nep11TransferKey(user, 6, Address(0xff), new byte[] { 0xff, 0xff, 0xff }, 9), Transfer());
+        tracker.PutRecord(0xfa, new Nep11TransferKey(user, 7, Address(3), new byte[] { 1 }, 0), Transfer());
+        tracker.Commit();
+
+        var nep17 = tracker.Query<Nep17TransferKey, TokenTransfer>(0xea, user, 5, 6).ToArray();
+        CollectionAssert.AreEquivalent(new[] { "5:03:0", "6:03:0", "6:03:7", "6:ff:2" },
+            nep17.Select(p => $"{p.key.TimestampMS}:{p.key.AssetScriptHash.ToArray()[0]:x2}:{p.key.BlockXferNotificationIndex}").ToArray());
+
+        var nep11 = tracker.Query<Nep11TransferKey, TokenTransfer>(0xfa, user, 5, 6).ToArray();
+        CollectionAssert.AreEquivalent(new[] { "6:03:01:0", "6:03:0202:1", "6:ff:ffffff:9" },
+            nep11.Select(p => $"{p.key.TimestampMS}:{p.key.AssetScriptHash.ToArray()[0]:x2}:{p.key.Token.GetSpan().ToHexString()}:{p.key.BlockXferNotificationIndex}").ToArray());
+    }
+
+    [TestMethod]
+    public void GetNep17TransfersReturnsSentAndReceivedTransfersAtTheEndTimestamp()
+    {
+        using var store = new MemoryStore();
+        using var system = CreateSystem();
+        var user = Address(1);
+        foreach (byte prefix in new byte[] { 0xe9, 0xea })
+        {
+            PutRaw(store, prefix, new Nep17TransferKey(user, 999, Address(3), 0));
+            PutRaw(store, prefix, new Nep17TransferKey(user, 1000, Address(3), 0));
+            PutRaw(store, prefix, new Nep17TransferKey(user, 1000, Address(3), 5));
+            PutRaw(store, prefix, new Nep17TransferKey(user, 1000, Address(0xff), 1));
+            PutRaw(store, prefix, new Nep17TransferKey(user, 1001, Address(3), 0));
+        }
+        using var tracker = new Nep17Tracker(store, 100, true, system);
+        var address = new Address(user, system.Settings.AddressVersion);
+
+        var result = tracker.GetNep17Transfers(address, 999, 1000);
+        var expected = new[]
+        {
+            $"999:{Address(3)}:0", $"1000:{Address(3)}:0", $"1000:{Address(3)}:5", $"1000:{Address(0xff)}:1",
+        };
+        foreach (var side in new[] { "sent", "received" })
+            CollectionAssert.AreEquivalent(expected, Transfers((JArray)result[side]!, false), side);
+
+        var atEnd = tracker.GetNep17Transfers(address, 1000, 1000);
+        Assert.HasCount(3, (JArray)atEnd["sent"]!);
+        Assert.HasCount(3, (JArray)atEnd["received"]!);
+    }
+
+    [TestMethod]
+    public void GetNep11TransfersReturnsSentAndReceivedTransfersAtTheEndTimestamp()
+    {
+        using var store = new MemoryStore();
+        using var system = CreateSystem();
+        var user = Address(1);
+        foreach (byte prefix in new byte[] { 0xf9, 0xfa })
+        {
+            PutRaw(store, prefix, new Nep11TransferKey(user, 999, Address(3), new byte[] { 9 }, 0));
+            PutRaw(store, prefix, new Nep11TransferKey(user, 1000, Address(3), new byte[] { 1 }, 0));
+            PutRaw(store, prefix, new Nep11TransferKey(user, 1000, Address(3), new byte[] { 2, 2 }, 3));
+            PutRaw(store, prefix, new Nep11TransferKey(user, 1000, Address(0xff), new byte[] { 0xff, 0xff, 0xff }, 1));
+            PutRaw(store, prefix, new Nep11TransferKey(user, 1001, Address(3), new byte[] { 1 }, 0));
+        }
+        using var tracker = new Nep11Tracker(store, 100, true, system);
+        var address = new Address(user, system.Settings.AddressVersion);
+
+        var result = tracker.GetNep11Transfers(address, 999, 1000);
+        var expected = new[]
+        {
+            $"999:{Address(3)}:0:09", $"1000:{Address(3)}:0:01", $"1000:{Address(3)}:3:0202", $"1000:{Address(0xff)}:1:ffffff",
+        };
+        foreach (var side in new[] { "sent", "received" })
+            CollectionAssert.AreEquivalent(expected, Transfers((JArray)result[side]!, true), side);
+
+        var atEnd = tracker.GetNep11Transfers(address, 1000, 1000);
+        Assert.HasCount(3, (JArray)atEnd["sent"]!);
+        Assert.HasCount(3, (JArray)atEnd["received"]!);
+    }
+
+    [TestMethod]
     public void TransferJsonReportsZeroAddressAsNull()
     {
         using var store = new MemoryStore();
@@ -185,6 +272,17 @@ public class UT_TrackerBase
     private static TokenTransfer Transfer()
     {
         return new TokenTransfer { UserScriptHash = Address(4), BlockIndex = 1, TxHash = UInt256.Zero, Amount = 1 };
+    }
+
+    private static void PutRaw(MemoryStore store, byte prefix, TokenTransferKey key)
+    {
+        store.Put(new[] { prefix }.Concat(key.ToArray()).ToArray(), Transfer().ToArray());
+    }
+
+    private static string[] Transfers(JArray transfers, bool withTokenId)
+    {
+        return transfers.Select(t => $"{t!["timestamp"]!.AsNumber()}:{t["assethash"]!.AsString()}:{t["transfernotifyindex"]!.AsNumber()}"
+            + (withTokenId ? $":{t["tokenid"]!.AsString()}" : "")).ToArray();
     }
 
     private static ulong[] Timestamps<TKey>(IEnumerable<(TKey key, TokenTransfer val)> transfers) where TKey : TokenTransferKey
