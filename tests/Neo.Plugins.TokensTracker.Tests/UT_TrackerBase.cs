@@ -9,12 +9,15 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.Extensions;
 using Neo.Json;
 using Neo.Ledger;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Persistence.Providers;
+using Neo.Plugins.RpcServer.Model;
 using Neo.Plugins.Trackers;
+using Neo.Plugins.Trackers.NEP_11;
 using Neo.Plugins.Trackers.NEP_17;
 using Neo.SmartContract;
 using Neo.VM.Types;
@@ -113,6 +116,52 @@ public class UT_TrackerBase
     }
 
     [TestMethod]
+    public void TransferRpcReturnsLatestRecordsWhenLimited()
+    {
+        using var store = new MemoryStore();
+        using var system = CreateSystem();
+        var user = Address(1);
+        var asset = Address(3);
+        var transfer = new TokenTransfer { UserScriptHash = Address(4), BlockIndex = 1, TxHash = UInt256.Zero, Amount = 1 };
+        foreach (ulong timestamp in new ulong[] { 1000, 1001, 1002, 1003 })
+        {
+            foreach (byte prefix in new byte[] { 0xe9, 0xea })
+                store.Put(new byte[] { prefix }.Concat(new Nep17TransferKey(user, timestamp, asset, 0).ToArray()).ToArray(), transfer.ToArray());
+            foreach (byte prefix in new byte[] { 0xf9, 0xfa })
+                store.Put(new byte[] { prefix }.Concat(new Nep11TransferKey(user, timestamp, asset, new byte[] { 1 }, 0).ToArray()).ToArray(), transfer.ToArray());
+        }
+
+        var address = new Address(user, system.Settings.AddressVersion);
+        using var nep17 = new Nep17Tracker(store, 2, true, system);
+        using var nep11 = new Nep11Tracker(store, 2, true, system);
+
+        var nep17Transfers = nep17.GetNep17Transfers(address, 1000, 1004);
+        var nep11Transfers = nep11.GetNep11Transfers(address, 1000, 1004);
+        CollectionAssert.AreEqual(new ulong[] { 1003, 1002 }, JsonTimestamps((JArray)nep17Transfers["sent"]!));
+        CollectionAssert.AreEqual(new ulong[] { 1003, 1002 }, JsonTimestamps((JArray)nep17Transfers["received"]!));
+        CollectionAssert.AreEqual(new ulong[] { 1003, 1002 }, JsonTimestamps((JArray)nep11Transfers["sent"]!));
+        CollectionAssert.AreEqual(new ulong[] { 1003, 1002 }, JsonTimestamps((JArray)nep11Transfers["received"]!));
+    }
+
+    [TestMethod]
+    public void DescendingTransferQueryIncludesMaximumTimestamp()
+    {
+        using var store = new MemoryStore();
+        using var tracker = new FakeTracker(store, null);
+        var user = Address(0xff);
+        var asset = Address(3);
+        var transfer = new TokenTransfer { UserScriptHash = Address(4), BlockIndex = 1, TxHash = UInt256.Zero, Amount = 1 };
+        tracker.ResetBatch();
+        tracker.PutRecord(0xea, new Nep17TransferKey(user, ulong.MaxValue - 1, asset, 0), transfer);
+        tracker.PutRecord(0xea, new Nep17TransferKey(user, ulong.MaxValue, asset, 0), transfer);
+        tracker.Commit();
+
+        CollectionAssert.AreEqual(new ulong[] { ulong.MaxValue, ulong.MaxValue - 1 },
+            tracker.QueryLatest<Nep17TransferKey, TokenTransfer>(0xea, user, ulong.MaxValue - 1, ulong.MaxValue)
+                .Select(p => p.key.TimestampMS).ToArray());
+    }
+
+    [TestMethod]
     public void TransferJsonReportsZeroAddressAsNull()
     {
         using var store = new MemoryStore();
@@ -140,6 +189,9 @@ public class UT_TrackerBase
         var withUser = tracker.ToJsonObject(key, value);
         Assert.AreEqual(Address(5).ToAddress(system.Settings.AddressVersion), withUser["transferaddress"]!.AsString());
     }
+
+    private static ulong[] JsonTimestamps(JArray transfers) =>
+        transfers.Select(t => (ulong)t!["timestamp"]!.AsNumber()).ToArray();
 
     private static NeoSystem CreateSystem()
     {
@@ -190,6 +242,10 @@ public class UT_TrackerBase
         public IEnumerable<(TKey key, TValue val)> Query<TKey, TValue>(byte prefix, UInt160 user, ulong start, ulong end)
             where TKey : Neo.IO.ISerializable, new()
             where TValue : class, Neo.IO.ISerializable, new() => QueryTransfers<TKey, TValue>(prefix, user, start, end);
+
+        public IEnumerable<(TKey key, TValue val)> QueryLatest<TKey, TValue>(byte prefix, UInt160 user, ulong start, ulong end)
+            where TKey : Neo.IO.ISerializable, new()
+            where TValue : class, Neo.IO.ISerializable, new() => QueryTransfersDescending<TKey, TValue>(prefix, user, start, end);
 
         public JObject ToJsonObject(TokenTransferKey key, TokenTransfer value) => ToJson(key, value);
 

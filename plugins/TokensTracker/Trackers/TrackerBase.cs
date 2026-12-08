@@ -76,6 +76,36 @@ abstract class TrackerBase : IDisposable
         return transferPairs;
     }
 
+    public IEnumerable<(TKey key, TValue val)> QueryTransfersDescending<TKey, TValue>(byte dbPrefix, UInt160 userScriptHash, ulong startTime, ulong endTime)
+            where TKey : ISerializable, new()
+            where TValue : class, ISerializable, new()
+    {
+        if (startTime > endTime) yield break;
+
+        var endKey = new byte[1 + UInt160.Length + sizeof(ulong)];
+        endKey[0] = dbPrefix;
+        userScriptHash.ToArray().CopyTo(endKey, 1);
+        BinaryPrimitives.WriteUInt64BigEndian(endKey.AsSpan(1 + UInt160.Length), endTime);
+
+        var startKey = (byte[])endKey.Clone();
+        BinaryPrimitives.WriteUInt64BigEndian(startKey.AsSpan(1 + UInt160.Length), startTime);
+
+        // Seek to the first key after the end timestamp, including when endTime is ulong.MaxValue.
+        var upperBound = (byte[])endKey.Clone();
+        var index = upperBound.Length - 1;
+        while (index >= 0 && upperBound[index] == byte.MaxValue) index--;
+        if (index < 0) yield break;
+        upperBound[index]++;
+        System.Array.Resize(ref upperBound, index + 1);
+
+        foreach (var (key, value) in _db.Find(upperBound, SeekDirection.Backward))
+        {
+            if (key.AsSpan().SequenceCompareTo(upperBound) >= 0) continue;
+            if (key.AsSpan().SequenceCompareTo(startKey) < 0) break;
+            yield return (key.AsSerializable<TKey>(1), value.AsSerializable<TValue>());
+        }
+    }
+
     protected static byte[] Key(byte prefix, ISerializable key)
     {
         var buffer = new byte[key.Size + 1];
