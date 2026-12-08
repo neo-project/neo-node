@@ -17,7 +17,9 @@
 // 2. Non-empty transaction equivocation where prB contains a real signed transaction missing from minority mempools
 //    resets stale MerkleRoot, fetches & validates the transaction via OnTransaction, emits ZERO duplicate PrepareResponse,
 //    and finalizes Block 1 with the transaction cleanly across all 6 honest nodes.
-// 3. Negative regressions: an uncommitted backup rejects an un-quorumed (< M preparations) conflicting RecoveryMessage,
+// 3. A signed non-canonical validity range passes core verification but is rejected before it can
+//    create an unrecoverable PrepareRequest; a subsequent canonical proposal still finalizes.
+// 4. Negative regressions: an uncommitted backup rejects an un-quorumed (< M preparations) conflicting RecoveryMessage,
 //    rejects a conflicting RecoveryMessage when ViewChanging=true, and never emits a duplicate PrepareResponse.
 
 using Akka.Actor;
@@ -133,6 +135,7 @@ public class UT_DBFT_EquivocationFixVerification
         private readonly ConcurrentDictionary<(int, UInt256), byte> _knownPerNode = new();
         public readonly ConcurrentDictionary<UInt256, Transaction> NetworkTxPool = new();
         public readonly ConcurrentBag<(int Validator, uint Height, byte View, UInt256 PrepHash)> EmittedPrepareResponses = [];
+        public readonly ConcurrentBag<(int Validator, UInt256 Hash, VerifyResult Result)> RelayResults = [];
         public volatile bool Disposed;
 
         public VerifyCluster(int n, uint networkMagic, uint msPerBlock = 150)
@@ -248,7 +251,10 @@ public class UT_DBFT_EquivocationFixVerification
 
         private void OnRelayResult(int nodeIdx, Blockchain.RelayResult rr)
         {
-            if (Disposed || rr.Result != VerifyResult.Succeed) return;
+            if (Disposed) return;
+            if (rr.Inventory is ExtensiblePayload received)
+                RelayResults.Add((nodeIdx, received.Hash, rr.Result));
+            if (rr.Result != VerifyResult.Succeed) return;
             if (rr.Inventory is ExtensiblePayload ep)
             {
                 _ = Task.Run(async () =>
@@ -272,7 +278,7 @@ public class UT_DBFT_EquivocationFixVerification
             }
         }
 
-        public ExtensiblePayload SignPrepareRequest(int primaryIndex, uint height, byte view, ulong nonce, ulong ts, UInt256[]? txHashes = null)
+        public ExtensiblePayload SignPrepareRequest(int primaryIndex, uint height, byte view, ulong nonce, ulong ts, UInt256[]? txHashes = null, uint? validBlockStart = null, uint? validBlockEnd = null)
         {
             var pr = new PrepareRequest
             {
@@ -288,8 +294,8 @@ public class UT_DBFT_EquivocationFixVerification
             var ep = new ExtensiblePayload
             {
                 Category = "dBFT",
-                ValidBlockStart = 0,
-                ValidBlockEnd = height,
+                ValidBlockStart = validBlockStart ?? 0,
+                ValidBlockEnd = validBlockEnd ?? height,
                 Sender = Contract.CreateSignatureRedeemScript(PubKeys[primaryIndex]).ToScriptHash(),
                 Data = pr.ToArray(),
                 Witness = Witness.Empty
@@ -375,6 +381,60 @@ public class UT_DBFT_EquivocationFixVerification
             Disposed = true;
             for (int i = 0; i < N; i++)
                 try { Systems[i].Dispose(); } catch { }
+        }
+    }
+
+    [TestMethod]
+    public void AfterPatch_NonCanonicalValidityRange_IsRejectedBeforeItCanPoisonRecovery()
+    {
+        using var cluster = new VerifyCluster(n: 7, networkMagic: 5195091u, msPerBlock: 5000);
+        int[] honest = [0, 2, 3, 4, 5, 6];
+        foreach (int i in honest)
+            cluster.ConsensusActors[i].Tell(new ConsensusService.Start());
+        Thread.Sleep(150);
+
+        ulong ts = Math.Max(TimeProvider.Current.UtcNow.ToTimestampMS(), cluster.Systems[0].GenesisBlock.Timestamp + 10);
+        // At height 1, [0, 2) is accepted by the core but differs from the canonical [0, 1).
+        var nonCanonical = cluster.SignPrepareRequest(1, 1, 0, 0xBAD, ts, validBlockEnd: 2);
+        var compact = new RecoveryMessage
+        {
+            BlockIndex = 1,
+            ViewNumber = 0,
+            PrepareRequestMessage = (PrepareRequest)ConsensusMessage.DeserializeFrom(nonCanonical.Data),
+            PreparationMessages = new Dictionary<byte, RecoveryMessage.PreparationPayloadCompact>
+            {
+                [1] = new() { ValidatorIndex = 1, InvocationScript = nonCanonical.Witness.InvocationScript }
+            },
+            ChangeViewMessages = new Dictionary<byte, RecoveryMessage.ChangeViewPayloadCompact>(),
+            CommitMessages = new Dictionary<byte, RecoveryMessage.CommitPayloadCompact>()
+        };
+        var reconstructed = compact.GetPrepareRequestPayload(cluster.GetContext(0));
+        Assert.IsNotNull(reconstructed);
+        Assert.AreNotEqual(nonCanonical.Hash, reconstructed.Hash,
+            "Recovery must not silently change the signed validity range.");
+
+        foreach (int i in new[] { 0, 2, 3, 4 })
+            cluster.DeliverToNode(i, nonCanonical);
+        Assert.IsTrue(SpinWait.SpinUntil(() => new[] { 0, 2, 3, 4 }.All(i =>
+            cluster.RelayResults.Any(r => r.Validator == i && r.Hash.Equals(nonCanonical.Hash) && r.Result == VerifyResult.Succeed)),
+            TimeSpan.FromSeconds(5)), "The non-canonical payload must pass core verification to exercise the consensus guard.");
+        Thread.Sleep(200);
+        foreach (int i in new[] { 0, 2, 3, 4 })
+        {
+            Assert.IsFalse(cluster.GetContext(i).RequestSentOrReceived, $"Validator {i} accepted a non-canonical PrepareRequest.");
+            Assert.IsFalse(cluster.GetContext(i).CommitSent, $"Validator {i} committed a non-canonical PrepareRequest.");
+        }
+
+        var canonical = cluster.SignPrepareRequest(1, 1, 0, 0xC0DE, ts + 1);
+        foreach (int i in honest)
+            cluster.DeliverToNode(i, canonical);
+        Assert.IsTrue(SpinWait.SpinUntil(() => honest.All(i => cluster.GetHeight(i) >= 2), TimeSpan.FromSeconds(12)),
+            "Honest validators should still finalize the canonical proposal.");
+        foreach (int i in honest)
+        {
+            var block = NativeContract.Ledger.GetBlock(cluster.Systems[i].StoreView, 1);
+            Assert.IsNotNull(block);
+            Assert.AreEqual(0xC0DEul, block.Nonce);
         }
     }
 
