@@ -250,6 +250,7 @@ public class UT_BlockWitness : TestKit
     [TestMethod]
     public void CreateBlock_SameConsensusAsTheBlockBefore_LeavesTheScriptOut()
     {
+        HeaderVersion1.Require();
         ActivateIara(1);
 
         // The first version 1 block carries the script, as the block before it is of version 0.
@@ -280,6 +281,7 @@ public class UT_BlockWitness : TestKit
     [TestMethod]
     public void CreateBlock_ConsensusChangedInTheBlockBefore_CarriesTheScript()
     {
+        HeaderVersion1.Require();
         ActivateIara(1);
 
         UInt160 consensus;
@@ -323,6 +325,7 @@ public class UT_BlockWitness : TestKit
     [TestMethod]
     public void ExpectedBlockSize_IsTheSizeOfTheBlockProduced()
     {
+        HeaderVersion1.Require();
         ActivateIara(1);
 
         // The first version 1 block carries the script.
@@ -350,6 +353,7 @@ public class UT_BlockWitness : TestKit
     [TestMethod]
     public void CreateBlock_NeverSendsABlockItsOwnNodeWouldReject()
     {
+        HeaderVersion1.Require();
         // Unscheduled, scheduled for this block, and scheduled for the next one.
         foreach (uint iaraAt in new[] { uint.MaxValue, 1u, 2u })
         {
@@ -375,5 +379,52 @@ public class UT_BlockWitness : TestKit
         public ReadOnlyMemory<byte> SignBlock(Block block, ECPoint publicKey, uint network) => throw new NotSupportedException();
 
         public Witness SignExtensiblePayload(ExtensiblePayload payload, DataCache snapshot, uint network) => throw new NotSupportedException();
+    }
+}
+
+/// <summary>
+/// Whether the <c>Neo</c> package the tests are built against knows header version 1. An older one refuses
+/// to read a version 1 header, so the tests of the rule cannot run against it and are inconclusive.
+/// </summary>
+internal static class HeaderVersion1
+{
+    private static readonly bool s_supported = Probe();
+
+    /// <summary>Makes the test inconclusive when the package has no header version 1 yet.</summary>
+    public static void Require()
+    {
+        if (!s_supported) Assert.Inconclusive("The Neo package does not have header version 1 yet.");
+    }
+
+    private static bool Probe()
+    {
+        try
+        {
+            MemoryReader reader = new(new Block
+            {
+                Header = new Header
+                {
+                    Version = 1,
+                    PrevHash = UInt256.Zero,
+                    MerkleRoot = UInt256.Zero,
+                    Timestamp = 1,
+                    Index = 1,
+                    PrimaryIndex = 0,
+                    NextConsensus = UInt160.Zero,
+                    Witness = new Witness
+                    {
+                        InvocationScript = ReadOnlyMemory<byte>.Empty,
+                        VerificationScript = ReadOnlyMemory<byte>.Empty
+                    }
+                },
+                Transactions = []
+            }.ToArray());
+            reader.ReadSerializable<Block>();
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 }
