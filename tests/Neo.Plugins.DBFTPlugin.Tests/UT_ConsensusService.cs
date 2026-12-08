@@ -325,7 +325,7 @@ public class UT_ConsensusService : TestKit
 
         foreach (var invalid in new[]
         {
-            WithRange(1, blockIndex),
+            WithRange(1, blockIndex + 1),
             WithRange(0, blockIndex + 1)
         })
         {
