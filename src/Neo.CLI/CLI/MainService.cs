@@ -143,12 +143,17 @@ public partial class MainService : ConsoleServiceBase, IWalletProvider
         }
         if (createDefaultAccount)
         {
-            WalletAccount account = wallet.CreateAccount();
+            (WalletAccount account, string mnemonic) = CreateNewAccount(wallet);
             ConsoleHelper.Info("   Address: ", account.Address);
             ConsoleHelper.Info("    Pubkey: ", account.GetKey()!.PublicKey.EncodePoint(true).ToHexString());
             ConsoleHelper.Info("ScriptHash: ", $"{account.ScriptHash}");
+            wallet.Save();
+            ShowMnemonicOnce(mnemonic);
         }
-        wallet.Save();
+        else
+        {
+            wallet.Save();
+        }
 
         if (CurrentWallet is not null) SignerManager.UnregisterSigner(CurrentWallet.Name);
         CurrentWallet = wallet;
@@ -334,8 +339,7 @@ public partial class MainService : ConsoleServiceBase, IWalletProvider
         bool verifyImport = !(options.NoVerify ?? false);
 
         Utility.LogLevel = options.Verbose;
-        var protocol = ProtocolSettings.Load("config.json");
-        CustomProtocolSettings(options, protocol);
+        var protocol = LoadProtocolSettings(options);
         CustomApplicationSettings(options, Settings.Default);
         if (!string.IsNullOrEmpty(Settings.Default.Logger.Path) && Settings.Default.Logger.Active)
         {
@@ -495,7 +499,7 @@ public partial class MainService : ConsoleServiceBase, IWalletProvider
         try
         {
             var tx = CurrentWallet!.MakeTransaction(snapshot, script, account, signers, maxGas: datoshi);
-            ConsoleHelper.Info("Invoking script with: ", $"'{Convert.ToBase64String(tx.Script.Span)}'");
+            ConsoleHelper.Info("Invoking script with: ", $"'{tx.Script.ToBase64String()}'");
             using (var engine = ApplicationEngine.Run(tx.Script, snapshot, container: tx, settings: NeoSystem.Settings, gas: datoshi))
             {
                 PrintExecutionOutput(engine, true);

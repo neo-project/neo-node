@@ -16,6 +16,7 @@ using Neo.Network.P2P;
 using Neo.Network.P2P.Payloads;
 using Neo.Plugins.DBFTPlugin.Types;
 using Neo.Sign;
+using Neo.SmartContract.Native;
 using static Neo.Ledger.Blockchain;
 
 namespace Neo.Plugins.DBFTPlugin.Consensus;
@@ -24,6 +25,7 @@ internal partial class ConsensusService : UntypedActor
 {
     public class Start { }
     private class Timer { public uint Height; public byte ViewNumber; }
+    private sealed record TransactionsRemoved(UInt256[] Hashes);
 
     private readonly ConsensusContext context;
     private readonly IActorRef localNode;
@@ -52,6 +54,7 @@ internal partial class ConsensusService : UntypedActor
     private bool isRecovering = false;
     private readonly DbftSettings dbftSettings;
     private readonly NeoSystem neoSystem;
+    private readonly IActorRef self;
 
     public ConsensusService(NeoSystem neoSystem, DbftSettings settings, ISigner signer)
         : this(neoSystem, settings, new ConsensusContext(neoSystem, settings, signer)) { }
@@ -59,6 +62,7 @@ internal partial class ConsensusService : UntypedActor
     internal ConsensusService(NeoSystem neoSystem, DbftSettings settings, ConsensusContext context)
     {
         this.neoSystem = neoSystem;
+        self = Self;
         localNode = neoSystem.LocalNode;
         taskManager = neoSystem.TaskManager;
         blockchain = neoSystem.Blockchain;
@@ -77,8 +81,7 @@ internal partial class ConsensusService : UntypedActor
 
     private void MemPool_TransactionRemoved(object sender, TransactionRemovedEventArgs e)
     {
-        foreach (var tx in e.Transactions)
-            context.InvalidTransactions.Remove(tx.Hash);
+        self.Tell(new TransactionsRemoved(e.Transactions.Select(tx => tx.Hash).ToArray()));
     }
 
     private void OnPersistCompleted(Block block)
@@ -105,7 +108,7 @@ internal partial class ConsensusService : UntypedActor
         {
             if (isRecovering)
             {
-                ChangeTimer(TimeSpan.FromMilliseconds((int)context.TimePerBlock.TotalMilliseconds << (viewNumber + 1)));
+                ChangeTimer(GetViewTimeout(viewNumber));
             }
             else
             {
@@ -124,7 +127,7 @@ internal partial class ConsensusService : UntypedActor
         }
         else
         {
-            ChangeTimer(TimeSpan.FromMilliseconds((int)context.TimePerBlock.TotalMilliseconds << (viewNumber + 1)));
+            ChangeTimer(GetViewTimeout(viewNumber));
         }
     }
 
@@ -140,6 +143,10 @@ internal partial class ConsensusService : UntypedActor
             if (!started) return;
             switch (message)
             {
+                case TransactionsRemoved removed:
+                    foreach (var hash in removed.Hashes)
+                        context.InvalidTransactions.Remove(hash);
+                    break;
                 case Timer timer:
                     OnTimer(timer);
                     break;
@@ -193,8 +200,10 @@ internal partial class ConsensusService : UntypedActor
             {
                 // Re-send commit periodically by sending recover message in case of a network issue.
                 DBFTPlugin.PluginLogger?.Information("Sending RecoveryMessage to resend Commit");
-                localNode.Tell(new LocalNode.SendDirectly(context.MakeRecoveryMessage()));
-                ChangeTimer(TimeSpan.FromMilliseconds((int)context.TimePerBlock.TotalMilliseconds << 1));
+                var recovery = context.MakeRecoveryMessage();
+                if (recovery is not null)
+                    localNode.Tell(new LocalNode.SendDirectly(recovery));
+                ChangeTimer(GetViewTimeout(0));
             }
             else
             {
@@ -214,36 +223,48 @@ internal partial class ConsensusService : UntypedActor
     {
         DBFTPlugin.PluginLogger?.Information("Sending PrepareRequest: height={BlockIndex} view={ViewNumber}",
             context.Block.Index, context.ViewNumber);
-        localNode.Tell(new LocalNode.SendDirectly(context.MakePrepareRequest()));
+        var request = context.MakePrepareRequest();
+        if (request is not null)
+            localNode.Tell(new LocalNode.SendDirectly(request));
 
-        if (context.Validators.Length == 1)
+        if (request is not null && context.Validators.Length == 1)
             CheckPreparations();
 
         // Since HF_Iara backups receive transactions inside PrepareRequest, no need to announce them.
-        if (context.TransactionHashes.Length > 0 && !context.IsPrepareRequestExtensionEnabled(context.Block.Index))
+        if (request is not null && context.TransactionHashes.Length > 0 && !context.IsPrepareRequestExtensionEnabled(context.Block.Index))
         {
             foreach (InvPayload payload in InvPayload.CreateGroup(InventoryType.TX, context.TransactionHashes))
                 localNode.Tell(Message.Create(MessageCommand.Inv, payload));
         }
-        ChangeTimer(TimeSpan.FromMilliseconds(((int)context.TimePerBlock.TotalMilliseconds << (context.ViewNumber + 1)) - (context.ViewNumber == 0 ? context.TimePerBlock.TotalMilliseconds : 0)));
+        ChangeTimer(GetViewTimeout(context.ViewNumber) - (context.ViewNumber == 0 ? context.TimePerBlock : TimeSpan.Zero));
     }
 
     private void RequestRecovery()
     {
         DBFTPlugin.PluginLogger?.Information("Sending RecoveryRequest: height={BlockIndex} view={ViewNumber} committed={CountCommitted} failed={CountFailed}",
             context.Block.Index, context.ViewNumber, context.CountCommitted, context.CountFailed);
-        localNode.Tell(new LocalNode.SendDirectly(context.MakeRecoveryRequest()));
+        var request = context.MakeRecoveryRequest();
+        if (request is not null)
+            localNode.Tell(new LocalNode.SendDirectly(request));
     }
 
     private void RequestChangeView(ChangeViewReason reason, UInt256 rejectedHash = null)
     {
         if (context.WatchOnly) return;
+        if (context.ViewNumber == byte.MaxValue)
+        {
+            // The view number cannot be represented on the wire after this point.
+            // Continue requesting recovery without wrapping back to view zero.
+            ChangeTimer(GetViewTimeout(context.ViewNumber));
+            RequestRecovery();
+            return;
+        }
         // Request for next view is always one view more than the current context.ViewNumber
         // Nodes will not contribute for changing to a view higher than (context.ViewNumber+1), unless they are recovered
         // The latter may happen by nodes in higher views with, at least, `M` proofs
         byte expectedView = context.ViewNumber;
         expectedView++;
-        ChangeTimer(TimeSpan.FromMilliseconds((int)context.TimePerBlock.TotalMilliseconds << (expectedView + 1)));
+        ChangeTimer(GetViewTimeout(expectedView));
         if ((context.CountCommitted + context.CountFailed) > context.F)
         {
             RequestRecovery();
@@ -252,14 +273,37 @@ internal partial class ConsensusService : UntypedActor
         {
             DBFTPlugin.PluginLogger?.Information("Sending ChangeView: height={BlockIndex} view={ViewNumber} newView={NewViewNumber} committed={CountCommitted} failed={CountFailed} reason={Reason}",
                 context.Block.Index, context.ViewNumber, expectedView, context.CountCommitted, context.CountFailed, reason);
-            localNode.Tell(new LocalNode.SendDirectly(context.MakeChangeView(reason, rejectedHash)));
+            var changeView = context.MakeChangeView(reason, rejectedHash);
+            if (changeView is not null)
+                localNode.Tell(new LocalNode.SendDirectly(changeView));
             CheckExpectedView(expectedView);
         }
     }
 
+    private TimeSpan GetViewTimeout(int viewNumber)
+    {
+        // A maximum timeout could be added in the future if needed.
+        // Limit the shift to avoid overflow and delays beyond the scheduler's timer range.
+        double milliseconds = context.TimePerBlock.TotalMilliseconds * (1L << Math.Min(viewNumber + 1, 20));
+        return TimeSpan.FromMilliseconds(milliseconds);
+    }
+
     private bool ReverifyAndProcessPayload(ExtensiblePayload payload)
     {
-        RelayResult relayResult = blockchain.Ask<RelayResult>(new Reverify(new IInventory[] { payload })).Result;
+        if (payload.Witness is null) return false;
+
+        RelayResult relayResult;
+        try
+        {
+            // A failed blockchain actor may never reply. Do not stall consensus indefinitely.
+            relayResult = blockchain.Ask<RelayResult>(new Reverify(new IInventory[] { payload }), TimeSpan.FromSeconds(30))
+                .GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            DBFTPlugin.PluginLogger?.Warning("Recovery payload reverification failed: {Exception}", ex.ToString());
+            return false;
+        }
         if (relayResult.Result != VerifyResult.Succeed) return false;
         OnConsensusPayload(payload);
         return true;
@@ -287,10 +331,18 @@ internal partial class ConsensusService : UntypedActor
                 return false;
             }
 
-            // At this step we're sure that there's no on-chain transaction that conflicts with
-            // the provided tx because of the previous Blockchain's OnReceive check. Thus, we only
-            // need to check that current context doesn't contain conflicting transactions.
             VerifyResult result;
+
+            // Same snapshot and trace window as OnPrepareRequestReceived. NeoSystem.ContainsConflictHash
+            // reads the live StoreView, which can move ahead of this consensus round.
+            if (NativeContract.Ledger.ContainsConflictHash(context.Snapshot, tx.Hash, tx.Signers.Select(s => s.Account), neoSystem.GetMaxTraceableBlocks()))
+            {
+                result = VerifyResult.HasConflicts;
+
+                DBFTPlugin.PluginLogger?.Warning("Rejected tx {Hash}, {Result}: {Transaction}", tx.Hash, result, tx.ToArray().ToHexString());
+                RequestChangeView(ChangeViewReason.TxInvalid, tx.Hash);
+                return false;
+            }
 
             // Firstly, check whether tx has Conlicts attribute with the hash of one of the context's transactions.
             foreach (var h in tx.GetAttributes<Conflicts>().Select(attr => attr.Hash))
@@ -356,6 +408,8 @@ internal partial class ConsensusService : UntypedActor
     {
         DBFTPlugin.PluginLogger?.Information("ConsensusService stopped");
         started = false;
+        neoSystem.MemPool.NewTransaction -= MemPool_NewTransaction;
+        neoSystem.MemPool.TransactionRemoved -= MemPool_TransactionRemoved;
         Context.System.EventStream.Unsubscribe(Self);
         context.Dispose();
         base.PostStop();

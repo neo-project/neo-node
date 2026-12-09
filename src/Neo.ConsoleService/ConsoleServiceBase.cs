@@ -441,7 +441,12 @@ public abstract class ConsoleServiceBase
         });
 
         RegisterCommandHandler<string, byte>(false, str => byte.Parse(str));
-        RegisterCommandHandler<string, bool>(false, str => str == "1" || str == "yes" || str == "y" || bool.Parse(str));
+        RegisterCommandHandler<string, bool>(false, str => str switch
+        {
+            "1" or "yes" or "y" => true,
+            "0" or "no" or "n" => false,
+            _ => bool.Parse(str)
+        });
         RegisterCommandHandler<string, ushort>(false, str => ushort.Parse(str));
         RegisterCommandHandler<string, uint>(false, str => uint.Parse(str));
         RegisterCommandHandler<string, IPAddress>(false, IPAddress.Parse);
