@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Neo.Plugins.RestServer.Models.Error;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System.Text;
 
 namespace Neo.Plugins.RestServer.Helpers;
@@ -38,7 +39,7 @@ internal static class EnumerationPage
             using var jsonWriter = new JsonTextWriter(textWriter) { CloseOutput = false };
             JsonSerializer.Create(RestServerSettings.Current.JsonSerializerSettings).Serialize(jsonWriter, items);
             jsonWriter.Flush();
-            return new FileContentResult(stream.ToArray(), "application/json");
+            return new OkObjectResult(new JRaw(Encoding.UTF8.GetString(stream.ToArray())));
         }
         catch (ResponseSizeLimitExceededException)
         {

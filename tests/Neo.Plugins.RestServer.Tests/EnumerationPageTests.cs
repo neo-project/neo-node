@@ -12,6 +12,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Neo.Plugins.RestServer.Exceptions;
 using Neo.Plugins.RestServer.Helpers;
+using Newtonsoft.Json;
 using System.Text;
 
 namespace Neo.Plugins.RestServer.Tests;
@@ -44,9 +45,11 @@ public class EnumerationPageTests
     {
         RestServerSettings.Load(TestUtility.CreateConfigurationFromJson("{ \"MaxEnumerationResponseBytes\": 16 }").GetSection("PluginConfiguration"));
 
-        var allowed = (FileContentResult)EnumerationPage.BoundedResult(new[] { "ok" });
-        Assert.AreEqual("[\"ok\"]", Encoding.UTF8.GetString(allowed.FileContents));
-        Assert.IsTrue(allowed.FileContents.Length <= 16);
+        var allowed = (OkObjectResult)EnumerationPage.BoundedResult(new[] { "ok" });
+        var json = JsonConvert.SerializeObject(allowed.Value);
+        Assert.AreEqual(200, allowed.StatusCode);
+        Assert.AreEqual("[\"ok\"]", json);
+        Assert.IsTrue(Encoding.UTF8.GetByteCount(json) <= 16);
 
         var rejected = (ObjectResult)EnumerationPage.BoundedResult(new[] { new string('x', 32) });
         Assert.AreEqual(413, rejected.StatusCode);
