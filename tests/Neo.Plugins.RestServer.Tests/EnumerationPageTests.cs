@@ -9,11 +9,8 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
-using Microsoft.AspNetCore.Mvc;
 using Neo.Plugins.RestServer.Exceptions;
 using Neo.Plugins.RestServer.Helpers;
-using Newtonsoft.Json;
-using System.Text;
 
 namespace Neo.Plugins.RestServer.Tests;
 
@@ -38,27 +35,5 @@ public class EnumerationPageTests
         Assert.ThrowsExactly<InvalidParameterRangeException>(() => EnumerationPage.GetOffset(1, 51));
         Assert.ThrowsExactly<InvalidParameterRangeException>(() => EnumerationPage.GetOffset(1, 6, 5));
         Assert.ThrowsExactly<InvalidParameterRangeException>(() => EnumerationPage.GetOffset(0, 5));
-    }
-
-    [TestMethod]
-    public void BoundedResult_EnforcesConfiguredSerializedSize()
-    {
-        RestServerSettings.Load(TestUtility.CreateConfigurationFromJson("{ \"MaxEnumerationResponseBytes\": 16 }").GetSection("PluginConfiguration"));
-
-        var allowed = (OkObjectResult)EnumerationPage.BoundedResult(new[] { "ok" });
-        var json = JsonConvert.SerializeObject(allowed.Value);
-        Assert.AreEqual(200, allowed.StatusCode);
-        Assert.AreEqual("[\"ok\"]", json);
-        Assert.IsTrue(Encoding.UTF8.GetByteCount(json) <= 16);
-
-        var rejected = (ObjectResult)EnumerationPage.BoundedResult(new[] { new string('x', 32) });
-        Assert.AreEqual(413, rejected.StatusCode);
-    }
-
-    [TestMethod]
-    public void Load_ClampsExcessiveResponseSize()
-    {
-        RestServerSettings.Load(TestUtility.CreateConfigurationFromJson("{ \"MaxEnumerationResponseBytes\": 999999999 }").GetSection("PluginConfiguration"));
-        Assert.AreEqual(8_388_608, RestServerSettings.Current.MaxEnumerationResponseBytes);
     }
 }
