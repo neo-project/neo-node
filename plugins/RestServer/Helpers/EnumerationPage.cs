@@ -38,7 +38,7 @@ internal static class EnumerationPage
             using var jsonWriter = new JsonTextWriter(textWriter) { CloseOutput = false };
             JsonSerializer.Create(RestServerSettings.Current.JsonSerializerSettings).Serialize(jsonWriter, items);
             jsonWriter.Flush();
-            return Ok(stream.ToArray());
+            return new FileContentResult(stream.ToArray(), "application/json");
         }
         catch (ResponseSizeLimitExceededException)
         {
