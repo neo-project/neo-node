@@ -66,6 +66,9 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     private ECPoint _myPublicKey;
     private int _witnessSize;
     private int _witnessSizeWithoutScript;
+    // Whether blocks are of version 1 from the height being built on. A hardfork stays enabled once it
+    // is, so it is checked only until it is found enabled; starting the plugin resets this.
+    private bool _iaraEnabled;
     private readonly NeoSystem neoSystem;
     private readonly DbftSettings dbftSettings;
     private readonly ISigner _signer;
@@ -242,11 +245,13 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             Snapshot?.Dispose();
             Snapshot = neoSystem.GetSnapshotCache();
             uint height = NativeContract.Ledger.CurrentIndex(Snapshot);
+            if (!_iaraEnabled)
+                _iaraEnabled = PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, height + 1);
             Block = new Block
             {
                 Header = new Header
                 {
-                    Version = PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, height + 1) ? 1u : 0u,
+                    Version = _iaraEnabled ? 1u : 0u,
                     PrevHash = NativeContract.Ledger.CurrentHash(Snapshot),
                     MerkleRoot = null!,
                     Index = height + 1,
