@@ -177,11 +177,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         {
             // The script is the one the headers of the chain carry for this block. The hash of the block
             // does not cover the witness, so it is the same block in another form.
-            Block.Header.Witness = new Witness
-            {
-                InvocationScript = Block.Header.Witness.InvocationScript,
-                VerificationScript = ReadOnlyMemory<byte>.Empty
-            };
+            Block.Header.Witness.VerificationScript = ReadOnlyMemory<byte>.Empty;
         }
         return Block;
     }
