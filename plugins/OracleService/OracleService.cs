@@ -36,6 +36,7 @@ namespace Neo.Plugins.OracleService;
 
 public sealed class OracleService : Plugin
 {
+    internal const int SignatureLength = 64;
     private const int RefreshIntervalMilliSeconds = 1000 * 60 * 3;
 
     private static readonly HttpClient httpClient = new()
@@ -270,6 +271,10 @@ public sealed class OracleService : Plugin
     public JObject SubmitOracleResponse(byte[] oraclePubkey, ulong requestId, byte[] txSign, byte[] msgSign)
     {
         status.Equals(OracleStatus.Running).True_Or(RpcError.OracleDisabled);
+        if (txSign?.Length != SignatureLength)
+            throw new RpcException(RpcErrorFactory.InvalidSignature($"Oracle response transaction signature must be {SignatureLength} bytes."));
+        if (msgSign?.Length != SignatureLength)
+            throw new RpcException(RpcErrorFactory.InvalidSignature($"Oracle response message signature must be {SignatureLength} bytes."));
 
         var oraclePub = ECPoint.DecodePoint(oraclePubkey, ECCurve.Secp256r1);
         finishedCache.ContainsKey(requestId).False_Or(RpcError.OracleRequestFinished);
@@ -543,6 +548,9 @@ public sealed class OracleService : Plugin
     private void AddResponseTxSign(DataCache snapshot, ulong requestId, ECPoint oraclePub, byte[] sign,
         Transaction responseTx = null, Transaction backupTx = null, byte[] backupSign = null)
     {
+        if (sign?.Length != SignatureLength)
+            throw new RpcException(RpcErrorFactory.InvalidSignature($"Oracle response transaction signature must be {SignatureLength} bytes."));
+
         var task = pendingQueue.GetOrAdd(requestId, _ => new OracleTask
         {
             Id = requestId,
@@ -554,14 +562,12 @@ public sealed class OracleService : Plugin
         if (responseTx != null)
         {
             task.Tx = responseTx;
-            var data = task.Tx.GetSignData(_system.Settings.Network);
-            task.Signs.Where(p => !Crypto.VerifySignature(data, p.Value, p.Key)).ForEach(p => task.Signs.Remove(p.Key, out _));
+            RemoveInvalidCachedSignatures(task.Tx, task.Signs, _system.Settings.Network);
         }
         if (backupTx != null)
         {
             task.BackupTx = backupTx;
-            var data = task.BackupTx.GetSignData(_system.Settings.Network);
-            task.BackupSigns.Where(p => !Crypto.VerifySignature(data, p.Value, p.Key)).ForEach(p => task.BackupSigns.Remove(p.Key, out _));
+            RemoveInvalidCachedSignatures(task.BackupTx, task.BackupSigns, _system.Settings.Network);
             task.BackupSigns.TryAdd(oraclePub, backupSign);
         }
         if (task.Tx == null)
@@ -583,6 +589,13 @@ public sealed class OracleService : Plugin
             MarkRequestFinished(requestId);
             pendingQueue.TryRemove(requestId, out _);
         }
+    }
+
+    internal static void RemoveInvalidCachedSignatures(Transaction tx, ConcurrentDictionary<ECPoint, byte[]> signs, uint network)
+    {
+        var data = tx.GetSignData(network);
+        signs.Where(p => p.Value.Length != SignatureLength || !Crypto.VerifySignature(data, p.Value, p.Key))
+            .ForEach(p => signs.Remove(p.Key, out _));
     }
 
     internal void MarkRequestFinished(ulong requestId)
