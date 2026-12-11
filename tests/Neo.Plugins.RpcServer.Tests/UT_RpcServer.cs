@@ -47,6 +47,7 @@ public partial class UT_RpcServer
             SessionEnabled = true,
             SessionExpirationTime = TimeSpan.FromSeconds(0.3),
             MaxGasInvoke = 1500_0000_0000,
+            AllowDiagnostic = true,
         };
         _rpcServer = new RpcServer(_neoSystem, _rpcServerSettings);
         _walletAccount = _wallet.Import("KxuRSsHgJMb3AMSN6B9P3JHNGMFtxmuimqgR9MmXPcv3CLLfusTd");
@@ -443,6 +444,7 @@ public partial class UT_RpcServer
         Assert.AreEqual(TimeSpan.FromSeconds(60), settings.SessionExpirationTime);
         Assert.AreEqual(100, settings.MaxSessions);
         Assert.IsFalse(settings.SessionEnabled);
+        Assert.IsFalse(settings.AllowDiagnostic);
         Assert.IsTrue(settings.EnableCors);
         Assert.IsEmpty(settings.AllowOrigins);
         Assert.AreEqual(60, settings.KeepAliveTimeout);
@@ -492,5 +494,21 @@ public partial class UT_RpcServer
         Assert.AreEqual(RpcServersSettings.Default.MaxGasInvoke, settings.MaxGasInvoke);
         Assert.AreEqual(RpcServersSettings.Default.MaxFee, settings.MaxFee);
         Assert.AreEqual(RpcServersSettings.Default.MaxBatchSize, settings.MaxBatchSize);
+        Assert.IsFalse(settings.AllowDiagnostic);
     }
+
+    [TestMethod]
+    public void TestRpcServerSettings_LoadAllowDiagnostic()
+    {
+        const string json = """
+        { "Server": { "AllowDiagnostic": true } }
+        """;
+        var config = new ConfigurationBuilder()
+            .AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json)))
+            .Build()
+            .GetSection("Server");
+
+        Assert.IsTrue(RpcServersSettings.Load(config).AllowDiagnostic);
+    }
+
 }
