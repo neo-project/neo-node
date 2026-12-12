@@ -203,6 +203,15 @@ partial class ConsensusService
     {
         if (message.ValidatorIndex == context.Block.PrimaryIndex) return;
         if (message.ViewNumber != context.ViewNumber) return;
+        if (context.IsPrimary && !context.RequestSentOrReceived)
+        {
+            // We are the Primary and have not proposed yet: the PrepareRequest hash (random nonce) cannot be known
+            // by any honest backup, so this PrepareResponse is necessarily invalid and must not be cached.
+            // TODO: broadcast a consensus message reporting message.ValidatorIndex as potentially malicious.
+            DBFTPlugin.PluginLogger?.Warning("Rejected PrepareResponse before PrepareRequest was sent: height={BlockIndex} view={ViewNumber} index={ValidatorIndex}",
+                message.BlockIndex, message.ViewNumber, message.ValidatorIndex);
+            return;
+        }
         if (context.PreparationPayloads[message.ValidatorIndex] != null || context.NotAcceptingPayloadsDueToViewChanging) return;
         if (context.PreparationPayloads[context.Block.PrimaryIndex] != null
             && !message.PreparationHash.Equals(context.PreparationPayloads[context.Block.PrimaryIndex].Hash))
@@ -266,6 +275,16 @@ partial class ConsensusService
 
         if (commit.ViewNumber == context.ViewNumber)
         {
+            if (context.IsPrimary && !context.RequestSentOrReceived)
+            {
+                // We are the Primary and have not proposed yet: no honest validator can have signed a header
+                // for this view, so this Commit is necessarily invalid and must not be cached.
+                // TODO: broadcast a consensus message reporting commit.ValidatorIndex as potentially malicious.
+                DBFTPlugin.PluginLogger?.Warning("Rejected Commit before PrepareRequest was sent: height={BlockIndex} view={ViewNumber} index={ValidatorIndex}",
+                    commit.BlockIndex, commit.ViewNumber, commit.ValidatorIndex);
+                return;
+            }
+
             byte[] hashData = context.EnsureHeader()?.GetSignData(neoSystem.Settings.Network);
             if (hashData != null && !Crypto.VerifySignature(hashData, commit.Signature.Span, context.Validators[commit.ValidatorIndex]))
                 return;
