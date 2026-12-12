@@ -42,15 +42,21 @@ partial class ConsensusService
                 return false;
             }
 
-            // Timeout extension due to prepare response sent
-            // around 2*15/M=30.0/5 ~ 40% block time (for M=5)
-            ExtendTimerByFactor(2);
+            if (prepareResponseSentRound != (context.Block.Index, context.ViewNumber))
+            {
+                // Timeout extension due to prepare response sent
+                // around 2*15/M=30.0/5 ~ 40% block time (for M=5)
+                ExtendTimerByFactor(2);
 
-            DBFTPlugin.PluginLogger?.Information("Sending PrepareResponse height={Index} view={ViewNumber}",
-                context.Block.Index, context.ViewNumber);
-            var response = context.MakePrepareResponse();
-            if (response is not null)
-                localNode.Tell(new LocalNode.SendDirectly(response));
+                DBFTPlugin.PluginLogger?.Information("Sending PrepareResponse height={Index} view={ViewNumber}",
+                    context.Block.Index, context.ViewNumber);
+                var response = context.MakePrepareResponse();
+                if (response is not null)
+                {
+                    prepareResponseSentRound = (context.Block.Index, context.ViewNumber);
+                    localNode.Tell(new LocalNode.SendDirectly(response));
+                }
+            }
             CheckPreparations();
         }
         return true;

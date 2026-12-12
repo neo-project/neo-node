@@ -52,6 +52,7 @@ internal partial class ConsensusService : UntypedActor
     /// This variable is only true during OnRecoveryMessageReceived
     /// </summary>
     private bool isRecovering = false;
+    private (uint BlockIndex, byte ViewNumber)? prepareResponseSentRound;
     private readonly DbftSettings dbftSettings;
     private readonly NeoSystem neoSystem;
     private readonly IActorRef self;
@@ -170,6 +171,8 @@ internal partial class ConsensusService : UntypedActor
         started = true;
         if (!dbftSettings.IgnoreRecoveryLogs && context.Load())
         {
+            if (context.ResponseSent)
+                prepareResponseSentRound = (context.Block.Index, context.ViewNumber);
             if (context.Transactions != null)
             {
                 blockchain.Ask<FillCompleted>(new FillMemoryPool(context.Transactions.Values)).Wait();
@@ -287,9 +290,9 @@ internal partial class ConsensusService : UntypedActor
         return TimeSpan.FromMilliseconds(milliseconds);
     }
 
-    private bool ReverifyAndProcessPayload(ExtensiblePayload payload)
+    private bool ReverifyPayload(ExtensiblePayload payload)
     {
-        if (payload.Witness is null) return false;
+        if (payload?.Witness is null) return false;
 
         RelayResult relayResult;
         try
@@ -303,14 +306,19 @@ internal partial class ConsensusService : UntypedActor
             DBFTPlugin.PluginLogger?.Warning("Recovery payload reverification failed: {Exception}", ex.ToString());
             return false;
         }
-        if (relayResult.Result != VerifyResult.Succeed) return false;
+        return relayResult.Result == VerifyResult.Succeed;
+    }
+
+    private bool ReverifyAndProcessPayload(ExtensiblePayload payload)
+    {
+        if (!ReverifyPayload(payload)) return false;
         OnConsensusPayload(payload);
         return true;
     }
 
     private void OnTransaction(Transaction transaction)
     {
-        if (!context.IsBackup || context.NotAcceptingPayloadsDueToViewChanging || !context.RequestSentOrReceived || context.ResponseSent || context.BlockSent)
+        if (!context.IsBackup || context.NotAcceptingPayloadsDueToViewChanging || !context.RequestSentOrReceived || context.ResponseSent || context.CommitSent || context.BlockSent)
             return;
         if (context.Transactions.ContainsKey(transaction.Hash)) return;
         if (!context.TransactionHashes.Contains(transaction.Hash)) return;
