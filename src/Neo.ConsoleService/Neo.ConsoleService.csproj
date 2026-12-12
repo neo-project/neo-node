@@ -16,7 +16,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Neo.ConsoleUI" />
     <InternalsVisibleTo Include="neo-tui" />
   </ItemGroup>
 
