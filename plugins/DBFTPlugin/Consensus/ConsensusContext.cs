@@ -66,6 +66,15 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     private ECPoint _myPublicKey;
     private int _witnessSize;
     private int _witnessSizeWithoutScript;
+    /// <summary>
+    /// Whether the witness of the block being produced has to carry its verification script. A version 0
+    /// block always carries it. A version 1 block carries it when it is the first one of the chain, or
+    /// when it is the first one signed by a new validator set: the consensus nodes of the block before it
+    /// are not the ones of the block before that. Every other version 1 block leaves it out, and the
+    /// headers of the chain carry the script for its witness instead. The headers that decide it do not
+    /// change while the block is being built, so it is read once, when the context is reset for the height.
+    /// </summary>
+    private bool _carriesVerificationScript = true;
     // Whether blocks are of version 1 from the height being built on. A hardfork stays enabled once it
     // is, so it is checked only until it is found enabled; starting the plugin resets this.
     private bool _iaraEnabled;
@@ -147,13 +156,12 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     }
 
     /// <summary>
-    /// Whether the witness of the block being produced has to carry its verification script. A version 0
-    /// block always carries it. A version 1 block carries it when it is the first one of the chain, or
-    /// when it is the first one signed by a new validator set: the consensus nodes of the block before it
-    /// are not the ones of the block before that. Every other version 1 block leaves it out, and the
-    /// headers of the chain carry the script for its witness instead.
+    /// Reads from the ledger whether the witness of the block being produced has to carry its verification
+    /// script, the way <see cref="_carriesVerificationScript"/> describes it. Called once per height, by
+    /// <see cref="Reset(byte)"/>, so that the size estimate and the block creation do not read the ledger
+    /// and deserialize the two headers before the block over and over.
     /// </summary>
-    private bool CarriesVerificationScript()
+    private bool ReadCarriesVerificationScript()
     {
         if (Block.Header.Version == 0) return true;
         TrimmedBlock prev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, Block.Header.PrevHash);
@@ -176,7 +184,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         }
         Block.Header.Witness = sc.GetWitnesses()[0];
         Block.Transactions = TransactionHashes.Select(p => Transactions[p]).ToArray();
-        if (!CarriesVerificationScript())
+        if (!_carriesVerificationScript)
         {
             // The script is the one the headers of the chain carry for this block. The hash of the block
             // does not cover the witness, so it is the same block in another form.
@@ -263,6 +271,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
                 },
                 Transactions = null!
             };
+            _carriesVerificationScript = ReadCarriesVerificationScript();
             TimePerBlock = neoSystem.GetTimePerBlock();
             var pv = Validators;
             Validators = NativeContract.NEO.GetNextBlockValidators(Snapshot, neoSystem.Settings.ValidatorsCount);

@@ -109,7 +109,7 @@ partial class ConsensusContext
             sizeof(uint) +      // Index
             sizeof(byte) +      // PrimaryIndex
             UInt160.Length +    // NextConsensus
-            1 + (CarriesVerificationScript() ? _witnessSize : _witnessSizeWithoutScript) +  // Witness
+            1 + (_carriesVerificationScript ? _witnessSize : _witnessSizeWithoutScript) +  // Witness
             expectedTransactions.GetVarSize();
     }
 }
