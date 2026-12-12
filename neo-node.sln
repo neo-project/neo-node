@@ -75,6 +75,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Plugins.DeferredRelay.T
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.ConsoleUI", "src\Neo.ConsoleUI\Neo.ConsoleUI.csproj", "{9B429DB4-922F-460E-9A6A-1541FCAA866C}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Plugins.TokensTracker.Tests", "tests\Neo.Plugins.TokensTracker.Tests\Neo.Plugins.TokensTracker.Tests.csproj", "{1F44A5B7-B034-4686-B93E-109B0C1E32E2}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -481,6 +483,18 @@ Global
 		{9B429DB4-922F-460E-9A6A-1541FCAA866C}.Release|x64.Build.0 = Release|Any CPU
 		{9B429DB4-922F-460E-9A6A-1541FCAA866C}.Release|x86.ActiveCfg = Release|Any CPU
 		{9B429DB4-922F-460E-9A6A-1541FCAA866C}.Release|x86.Build.0 = Release|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Debug|x64.Build.0 = Debug|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Debug|x86.Build.0 = Debug|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Release|x64.ActiveCfg = Release|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Release|x64.Build.0 = Release|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Release|x86.ActiveCfg = Release|Any CPU
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -519,6 +533,7 @@ Global
 		{52D6F4D3-8AC9-DEA4-1D6F-FAF6943EE3D9} = {62F4DC79-BE3D-4E60-B402-8D5F9C4BB2D9}
 		{8F4BAC23-5C6E-7F90-B012-34567890BCDE} = {62F4DC79-BE3D-4E60-B402-8D5F9C4BB2D9}
 		{9B429DB4-922F-460E-9A6A-1541FCAA866C} = {705EBADA-05F7-45D1-9D63-D399E87525DB}
+		{1F44A5B7-B034-4686-B93E-109B0C1E32E2} = {62F4DC79-BE3D-4E60-B402-8D5F9C4BB2D9}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {6C1293A1-8EC4-44E8-9EE9-67892696FE26}

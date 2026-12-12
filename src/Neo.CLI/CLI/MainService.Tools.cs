@@ -475,7 +475,8 @@ partial class MainService
         }
         catch (FormatException)
         {
-            nef = NefFile.Parse(nefData, false);
+            try { nef = NefFile.Parse(nefData, false); }
+            catch { return null; }
         }
         catch { return null; }
         try
@@ -488,7 +489,7 @@ partial class MainService
             script = new Script(nef.Script, false);
         }
         catch { return null; }
-        string? result = ScriptsToOpCode(Convert.ToBase64String(nef.Script.ToArray()));
+        string? result = ScriptsToOpCode(nef.Script.ToBase64String());
         if (result == null)
             return null;
         string prefix = $"\r\n# Compiler: {nef.Compiler}";

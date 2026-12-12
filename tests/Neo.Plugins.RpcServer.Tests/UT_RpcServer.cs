@@ -21,6 +21,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace Neo.Plugins.RpcServer.Tests;
 
@@ -46,6 +47,7 @@ public partial class UT_RpcServer
             SessionEnabled = true,
             SessionExpirationTime = TimeSpan.FromSeconds(0.3),
             MaxGasInvoke = 1500_0000_0000,
+            AllowDiagnostic = true,
         };
         _rpcServer = new RpcServer(_neoSystem, _rpcServerSettings);
         _walletAccount = _wallet.Import("KxuRSsHgJMb3AMSN6B9P3JHNGMFtxmuimqgR9MmXPcv3CLLfusTd");
@@ -188,13 +190,9 @@ public partial class UT_RpcServer
     }
 
     [TestMethod]
-    public async Task TestProcessRequest_EmptyBatch()
+    public async Task TestProcessAsync_EmptyBatch()
     {
-        var emptyBatchJson = "[]";
-        var response = await SimulatePostRequest(emptyBatchJson);
-
-        Assert.IsNotNull(response["error"]);
-        Assert.AreEqual(RpcError.InvalidRequest.Code, response["error"]["code"].AsNumber());
+        AssertInvalidRequest(JsonNode.Parse(await ProcessRawAsync("[]")));
     }
 
     [TestMethod]
@@ -234,6 +232,35 @@ public partial class UT_RpcServer
         Assert.IsNull(batchResults[3]["error"]);
         Assert.IsNotNull(batchResults[3]["result"]);
         Assert.AreEqual(4, batchResults[3]["id"].AsNumber());
+    }
+
+    [TestMethod]
+    public async Task TestProcessAsync_BatchSizeLimit()
+    {
+        _rpcServer.UpdateSettings(_rpcServerSettings with { MaxBatchSize = 2 });
+        const string item = """{"jsonrpc":"2.0","method":"getblockcount","params":[],"id":1}""";
+
+        async Task<JToken> PostBatchAsync(int count)
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Method = "POST";
+            context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes($"[{string.Join(',', Enumerable.Repeat(item, count))}]"));
+            context.Response.Body = new MemoryStream();
+
+            await _rpcServer.ProcessAsync(context);
+            context.Response.Body.Position = 0;
+            return JToken.Parse(await new StreamReader(context.Response.Body).ReadToEndAsync());
+        }
+
+        var allowed = (JArray)await PostBatchAsync(2);
+        Assert.HasCount(2, allowed);
+        Assert.IsNotNull(allowed[0]["result"]);
+        Assert.IsNotNull(allowed[1]["result"]);
+
+        var rejected = await PostBatchAsync(3);
+        Assert.AreEqual(RpcError.InvalidRequest.Code, rejected["error"]["code"].AsNumber());
+        StringAssert.Contains(rejected["error"]["message"].AsString(), "maximum of 2");
+        Assert.IsNull(rejected["id"]);
     }
 
     [TestMethod]
@@ -415,7 +442,9 @@ public partial class UT_RpcServer
         Assert.IsTrue(settings.EnableCors);
         Assert.AreEqual(20_00000000, settings.MaxGasInvoke);
         Assert.AreEqual(TimeSpan.FromSeconds(60), settings.SessionExpirationTime);
+        Assert.AreEqual(100, settings.MaxSessions);
         Assert.IsFalse(settings.SessionEnabled);
+        Assert.IsFalse(settings.AllowDiagnostic);
         Assert.IsTrue(settings.EnableCors);
         Assert.IsEmpty(settings.AllowOrigins);
         Assert.AreEqual(60, settings.KeepAliveTimeout);
@@ -427,6 +456,7 @@ public partial class UT_RpcServer
         Assert.AreEqual("openwallet", settings.DisabledMethods[0]);
         Assert.AreEqual(40, settings.MaxConcurrentConnections);
         Assert.AreEqual(1 * 1024 * 1024, settings.MaxRequestBodySize);
+        Assert.AreEqual(10, settings.MaxBatchSize);
         Assert.AreEqual(50, settings.FindStoragePageSize);
     }
 
@@ -463,5 +493,22 @@ public partial class UT_RpcServer
 
         Assert.AreEqual(RpcServersSettings.Default.MaxGasInvoke, settings.MaxGasInvoke);
         Assert.AreEqual(RpcServersSettings.Default.MaxFee, settings.MaxFee);
+        Assert.AreEqual(RpcServersSettings.Default.MaxBatchSize, settings.MaxBatchSize);
+        Assert.IsFalse(settings.AllowDiagnostic);
     }
+
+    [TestMethod]
+    public void TestRpcServerSettings_LoadAllowDiagnostic()
+    {
+        const string json = """
+        { "Server": { "AllowDiagnostic": true } }
+        """;
+        var config = new ConfigurationBuilder()
+            .AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json)))
+            .Build()
+            .GetSection("Server");
+
+        Assert.IsTrue(RpcServersSettings.Load(config).AllowDiagnostic);
+    }
+
 }

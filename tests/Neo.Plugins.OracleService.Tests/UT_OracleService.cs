@@ -13,7 +13,7 @@ using Neo.Cryptography.ECC;
 using Neo.Extensions;
 using Neo.Network.P2P.Payloads;
 using Neo.Plugins.OracleService.Protocols;
-using Neo.SmartContract;
+using Neo.Plugins.RpcServer;
 using Neo.SmartContract.Native;
 using Neo.Wallets;
 using System.Collections.Concurrent;
@@ -24,6 +24,73 @@ namespace Neo.Plugins.OracleService.Tests;
 [TestClass]
 public class UT_OracleService
 {
+    [TestMethod]
+    public void SubmitOracleResponseRejectsInvalidTransactionSignatureLength()
+    {
+        var oracle = new OracleService { status = OracleService.OracleStatus.Running };
+        try
+        {
+            foreach (var length in new[] { 0, OracleService.SignatureLength - 1, OracleService.SignatureLength + 1 })
+            {
+                var error = Assert.ThrowsExactly<RpcException>(() =>
+                    oracle.SubmitOracleResponse([], 1, new byte[length], []));
+                Assert.AreEqual(RpcError.InvalidSignature.Code, error.HResult);
+            }
+            Assert.AreEqual(OracleService.OracleStatus.Running, oracle.status);
+        }
+        finally
+        {
+            oracle.status = OracleService.OracleStatus.Stopped;
+            oracle.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public void SubmitOracleResponseRejectsInvalidMessageSignatureLength()
+    {
+        var oracle = new OracleService { status = OracleService.OracleStatus.Running };
+        try
+        {
+            foreach (var length in new[] { 0, OracleService.SignatureLength - 1, OracleService.SignatureLength + 1 })
+            {
+                var error = Assert.ThrowsExactly<RpcException>(() =>
+                    oracle.SubmitOracleResponse([], 1, new byte[OracleService.SignatureLength], new byte[length]));
+                Assert.AreEqual(RpcError.InvalidSignature.Code, error.HResult);
+            }
+        }
+        finally
+        {
+            oracle.status = OracleService.OracleStatus.Stopped;
+            oracle.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public void RemoveInvalidCachedSignaturesPreservesValidSignatures()
+    {
+        var network = TestUtils.settings.Network;
+        var validKey = s_walletAccount.GetKey();
+        var malformedKey = TestUtils.GenerateTestWallet("pwd").CreateAccount()!.GetKey()!;
+        var responseTx = new Transaction { Nonce = 1, Script = new byte[] { 1 }, Signers = [], Attributes = [], Witnesses = [] };
+        var backupTx = new Transaction { Nonce = 2, Script = new byte[] { 1 }, Signers = [], Attributes = [], Witnesses = [] };
+        var responseSignature = responseTx.Sign(validKey, network);
+        var backupSignature = backupTx.Sign(validKey, network);
+        var signs = new ConcurrentDictionary<ECPoint, byte[]>(
+            new Dictionary<ECPoint, byte[]> { [validKey.PublicKey] = responseSignature, [malformedKey.PublicKey] = new byte[OracleService.SignatureLength - 1] });
+        var backupSigns = new ConcurrentDictionary<ECPoint, byte[]>(
+            new Dictionary<ECPoint, byte[]> { [validKey.PublicKey] = backupSignature, [malformedKey.PublicKey] = new byte[OracleService.SignatureLength + 1] });
+
+        OracleService.RemoveInvalidCachedSignatures(responseTx, signs, network);
+        OracleService.RemoveInvalidCachedSignatures(backupTx, backupSigns, network);
+
+        Assert.HasCount(1, signs);
+        Assert.HasCount(1, backupSigns);
+        CollectionAssert.AreEqual(responseSignature, signs[validKey.PublicKey]);
+        CollectionAssert.AreEqual(backupSignature, backupSigns[validKey.PublicKey]);
+        Assert.IsFalse(signs.ContainsKey(malformedKey.PublicKey));
+        Assert.IsFalse(backupSigns.ContainsKey(malformedKey.PublicKey));
+    }
+
     [TestMethod]
     public void TestFilter()
     {
@@ -159,6 +226,42 @@ public class UT_OracleService
         Assert.AreEqual(OracleResponseCode.InsufficientFunds, response.Code);
         Assert.AreEqual(2197650, tx.NetworkFee);
         Assert.AreEqual(7802350, tx.SystemFee);
+    }
+
+    [TestMethod]
+    public void TestCreateOracleResponseTxUsesNextBlockFeeRules()
+    {
+        var snapshotCache = TestBlockchain.GetTestSnapshotCache();
+        var index = NativeContract.Ledger.CurrentIndex(snapshotCache);
+        OracleRequest request = new()
+        {
+            OriginalTxid = UInt256.Zero,
+            GasForResponse = 100000000,
+            Url = "https://127.0.0.1/test",
+            Filter = "",
+            CallbackContract = UInt160.Zero,
+            CallbackMethod = "callback",
+            UserData = []
+        };
+
+        const byte TransactionPrefix = 11;
+        snapshotCache.Add(NativeContract.Ledger.CreateStorageKey(TransactionPrefix, request.OriginalTxid), new(new TransactionState()
+        {
+            BlockIndex = 1,
+            Transaction = new() { Signers = [], Attributes = [], ValidUntilBlock = 1, Witnesses = [] }
+        }));
+
+        ECPoint[] oracleNodes = [ECCurve.Secp256r1.G];
+        var nextBlockSettings = TestUtils.settings with { Hardforks = TestUtils.settings.Hardforks.SetItem(Hardfork.HF_Huyao, index + 1) };
+        var laterSettings = TestUtils.settings with { Hardforks = TestUtils.settings.Hardforks.SetItem(Hardfork.HF_Huyao, index + 2) };
+        var nextBlockTx = OracleService.CreateResponseTx(snapshotCache, request,
+            new() { Id = 1, Code = OracleResponseCode.Success, Result = new byte[] { 0x00 } }, oracleNodes, nextBlockSettings);
+        var laterTx = OracleService.CreateResponseTx(snapshotCache, request,
+             new() { Id = 1, Code = OracleResponseCode.Success, Result = new byte[] { 0x00 } }, oracleNodes, laterSettings);
+        Assert.IsNotNull(nextBlockTx);
+        Assert.IsNotNull(laterTx);
+        Assert.AreEqual(1319081, nextBlockTx.NetworkFee);
+        Assert.AreEqual(2198650, laterTx.NetworkFee);
     }
 
     [TestMethod]
