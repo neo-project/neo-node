@@ -52,13 +52,20 @@ public static class Extensions
         }
     }
 
+    /// <summary>
+    /// Finds the entries from <paramref name="startKey"/> up to and including every key that starts with
+    /// <paramref name="endKey"/>.
+    /// </summary>
     public static IEnumerable<(TKey, TValue)> FindRange<TKey, TValue>(this IStore db, byte[] startKey, byte[] endKey)
         where TKey : ISerializable, new()
         where TValue : class, ISerializable, new()
     {
         foreach (var (key, value) in db.Find(startKey, SeekDirection.Forward))
         {
-            if (key.AsSpan().SequenceCompareTo(endKey) > 0) break;
+            // endKey is usually a partial key (e.g. prefix + user + timestamp), so compare only that many bytes:
+            // longer keys that start with endKey are still in the range.
+            var keyHead = key.AsSpan(0, Math.Min(key.Length, endKey.Length));
+            if (keyHead.SequenceCompareTo(endKey) > 0) break;
             yield return (key.AsSerializable<TKey>(1), value.AsSerializable<TValue>());
         }
     }
