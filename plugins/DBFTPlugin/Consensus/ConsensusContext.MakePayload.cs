@@ -139,7 +139,11 @@ partial class ConsensusContext
             TransactionHashes = TransactionHashes
         });
         if (payload is not null)
+        {
             PreparationPayloads[MyIndex] = payload;
+            // Commits cached before the proposal existed could not have signed this header; drop any that fail.
+            ReconcilePreCommitPayload();
+        }
         return payload;
     }
 

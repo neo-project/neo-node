@@ -913,6 +913,34 @@ public class UT_ConsensusService : TestKit
         Assert.AreEqual(delayBefore, (TimeSpan)delayField.GetValue(actor)!);
     }
 
+    [TestMethod]
+    public void MakePrepareRequest_DiscardsPreProposalCommitWithInvalidSignature()
+    {
+        var service = ActorOfAsTestActorRef<ConsensusService>(ConsensusService.Props(neoSystem, CreateCompatibleSettings(), new TestSigner()));
+        var actor = service.UnderlyingActor;
+        InvokeConsensusMethod(actor, "OnStart");
+        var context = GetConsensusContext(actor);
+        context.MyIndex = context.Block.PrimaryIndex;
+        Assert.IsTrue(context.IsPrimary);
+        Assert.IsFalse(context.RequestSentOrReceived);
+
+        var byzIndex = (byte)((context.Block.PrimaryIndex + 1) % context.Validators.Length);
+        var bogusCommit = WithWitness(context.CreatePayload(new Commit
+        {
+            BlockIndex = context.Block.Index,
+            ValidatorIndex = byzIndex,
+            ViewNumber = context.ViewNumber,
+            Signature = new byte[64]
+        }));
+        service.Tell(new Blockchain.RelayResult(bogusCommit, VerifyResult.Succeed));
+        Assert.AreSame(bogusCommit, context.CommitPayloads[byzIndex]);
+
+        Assert.IsNotNull(context.MakePrepareRequest());
+
+        Assert.IsTrue(context.RequestSentOrReceived);
+        Assert.IsNull(context.CommitPayloads[byzIndex]);
+    }
+
     private static ConsensusContext GetConsensusContext(ConsensusService actor)
     {
         return (ConsensusContext)typeof(ConsensusService)
