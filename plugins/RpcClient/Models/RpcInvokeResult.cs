@@ -44,15 +44,21 @@ public class RpcInvokeResult
         if (!string.IsNullOrEmpty(Exception))
             json["exception"] = Exception;
 
-        try
+        // Report each item that cannot be serialized in place, so one bad item does not
+        // hide the rest of the stack nor replace it with a misleading reason.
+        var stack = new JArray();
+        foreach (var item in Stack)
         {
-            json["stack"] = new JArray(Stack.Select(p => p.ToJson()));
+            try
+            {
+                stack.Add(item.ToJson());
+            }
+            catch (Exception ex)
+            {
+                stack.Add("error: " + ex.Message);
+            }
         }
-        catch (InvalidOperationException)
-        {
-            // ContractParameter.ToJson() may cause InvalidOperationException
-            json["stack"] = "error: recursive reference";
-        }
+        json["stack"] = stack;
 
         if (!string.IsNullOrEmpty(Tx)) json["tx"] = Tx;
         return json;
@@ -60,20 +66,18 @@ public class RpcInvokeResult
 
     public static RpcInvokeResult FromJson(JObject json)
     {
-        var invokeScriptResult = new RpcInvokeResult()
+        var invokeScriptResult = new RpcInvokeResult
         {
             Script = json["script"].AsString(),
             State = json["state"].GetEnum<VMState>(),
             GasConsumed = long.Parse(json["gasconsumed"].AsString()),
             Exception = json["exception"]?.AsString(),
-            Session = json["session"]?.AsString()
+            Session = json["session"]?.AsString(),
+            Stack = json["stack"] is JArray stack
+                ? [.. stack.Select(Utility.StackItemFromJson)]
+                : [],
+            Tx = json["tx"]?.AsString()
         };
-        try
-        {
-            invokeScriptResult.Stack = ((JArray)json["stack"]).Select(p => Utility.StackItemFromJson((JObject)p)).ToArray();
-        }
-        catch { }
-        invokeScriptResult.Tx = json["tx"]?.AsString();
         return invokeScriptResult;
     }
 }

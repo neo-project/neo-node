@@ -62,6 +62,30 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
         return result;
     }
 
+    /// <summary>
+    /// Converts stack items to JSON one by one, so an item that cannot be serialized is reported
+    /// in place with the real reason instead of failing the whole response.
+    /// </summary>
+    /// <param name="items">The stack items to convert.</param>
+    /// <param name="maxItemSize">The maximum JSON size allowed for a single item.</param>
+    /// <returns>A JSON array where an unserializable item is replaced by an error message.</returns>
+    public static JArray ToJsonArray(IEnumerable<StackItem> items, int maxItemSize)
+    {
+        JArray result = [];
+        foreach (var item in items)
+        {
+            try
+            {
+                result.Add(item.ToJson(maxItemSize));
+            }
+            catch (Exception ex)
+            {
+                result.Add("error: " + ex.Message);
+            }
+        }
+        return result;
+    }
+
     private JObject ToJson(StackItem item, ref int remainingSize)
     {
         if (remainingSize <= 0)
