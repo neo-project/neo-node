@@ -54,6 +54,20 @@ public class HelperTests
     [DataRow("2002:AC10:0001::", true)] // 6to4 embedding 172.16.0.1
     [DataRow("2002:0808:0808::", false)] // 6to4 embedding 8.8.8.8 (Public)
 
+    // --- NAT64 (64:ff9b::/96, 64:ff9b:1::/48) ---
+    [DataRow("64:ff9b::a9fe:a9fe", true)] // NAT64 embedding 169.254.169.254
+    [DataRow("64:ff9b::a00:5", true)] // NAT64 embedding 10.0.0.5
+    [DataRow("64:ff9b::7f00:1", true)] // NAT64 embedding 127.0.0.1
+    [DataRow("64:ff9b::c612:1", true)] // NAT64 embedding 198.18.0.1
+    [DataRow("64:ff9b:1::a00:5", true)] // Local-use NAT64 prefix
+    [DataRow("64:ff9b::808:808", false)] // NAT64 embedding 8.8.8.8 (Public)
+
+    // --- Benchmarking (198.18.0.0/15) ---
+    [DataRow("198.18.0.1", true)]
+    [DataRow("198.19.255.255", true)]
+    [DataRow("198.17.255.255", false)] // Just outside benchmarking range
+    [DataRow("198.20.0.0", false)] // Just outside benchmarking range
+
     // --- Public Addresses (Should be false) ---
     [DataRow("8.8.8.8", false)]
     [DataRow("1.1.1.1", false)]
