@@ -350,6 +350,20 @@ public partial class UT_RpcServer
     }
 
     [TestMethod]
+    public void TestDiagnosticsRequireOptIn()
+    {
+        using var rpcServer = new RpcServer(_neoSystem, RpcServersSettings.Default);
+
+        var scriptError = Assert.ThrowsExactly<RpcException>(() =>
+            rpcServer.InvokeScript([(byte)OpCode.RET], default, useDiagnostic: true));
+        Assert.AreEqual(RpcError.AccessDenied.Code, scriptError.HResult);
+
+        var functionError = Assert.ThrowsExactly<RpcException>(() =>
+            rpcServer.InvokeFunction(s_neoHash, "symbol", useDiagnostic: true));
+        Assert.AreEqual(RpcError.AccessDenied.Code, functionError.HResult);
+    }
+
+    [TestMethod]
     public void TestInvokeScript_WithDiagnostics()
     {
         // Use the NeoTransferScript which modifies NEO and GAS balances

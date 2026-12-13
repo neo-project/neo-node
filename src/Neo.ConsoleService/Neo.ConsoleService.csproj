@@ -1,5 +1,16 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <PropertyGroup>
+    <!-- src/Directory.Build.props marks every src project unpackable (CLI/GUI). This library is published. -->
+    <IsPackable>true</IsPackable>
+    <Description>Console service infrastructure used by neo-cli and Neo plugins.</Description>
+    <PackageProjectUrl>https://github.com/neo-project/neo-node</PackageProjectUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/neo-project/neo-node.git</RepositoryUrl>
+    <PackageTags>NEO;Blockchain;Console</PackageTags>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.9" />
   </ItemGroup>

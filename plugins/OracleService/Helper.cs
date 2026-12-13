@@ -23,7 +23,7 @@ static class Helper
 
     /// <summary>
     /// Checks if the specified IP address is an internal, private, loopback, or local address.
-    /// Supports IPv4, IPv6, IPv4-mapped IPv6 (::ffff:0:0/96), and 6to4 (2002::/16) encapsulations.
+    /// Supports IPv4, IPv6, IPv4-mapped IPv6 (::ffff:0:0/96), 6to4 (2002::/16) and NAT64 (64:ff9b::/96) encapsulations.
     /// </summary>
     /// <remarks>
     /// Covered ranges:
@@ -31,6 +31,8 @@ static class Helper
     /// - Private IPv4: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
     /// - Link-Local / APIPA: 169.254.0.0/16, fe80::/10
     /// - CGNAT: 100.64.0.0/10
+    /// - Benchmarking: 198.18.0.0/15
+    /// - Local-use NAT64: 64:ff9b:1::/48
     /// - Unique/Site Local IPv6: fc00::/7, fec0::/10
     /// - Wildcards / Broadcast: 0.0.0.0, 255.255.255.255, ::
     /// </remarks>
@@ -65,6 +67,17 @@ static class Helper
             ip = ipAddress.GetAddressBytes();
         }
 
+        // Handle NAT64 prefixes (64:ff9b::/96 embeds an IPv4 address in the last 4 bytes)
+        if (ipAddress.AddressFamily == AddressFamily.InterNetworkV6 && ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b)
+        {
+            // The local-use prefix 64:ff9b:1::/48 only routes inside the operator's network
+            if (ip[4] == 0x00 && ip[5] == 0x01) return true;
+            if (ip.AsSpan(4, 8).IndexOfAnyExcept((byte)0) < 0)
+            {
+                return new IPAddress(ip.AsSpan(12, 4)).IsInternal();
+            }
+        }
+
         // IPv4 Specific Checks
         if (ipAddress.AddressFamily == AddressFamily.InterNetwork)
         {
@@ -75,6 +88,7 @@ static class Helper
                 172 => ip[1] >= 16 && ip[1] < 32,   // Private class B
                 192 => ip[1] == 168,                // Private class C
                 100 => (ip[1] & 0xC0) == 64,        // CGNAT (100.64.0.0/10)
+                198 => ip[1] is 18 or 19,           // Benchmarking (198.18.0.0/15)
                 _ => false
             };
         }

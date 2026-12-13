@@ -475,7 +475,8 @@ partial class MainService
         }
         catch (FormatException)
         {
-            nef = NefFile.Parse(nefData, false);
+            try { nef = NefFile.Parse(nefData, false); }
+            catch { return null; }
         }
         catch { return null; }
         try

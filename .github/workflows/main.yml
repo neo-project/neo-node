@@ -93,7 +93,7 @@ jobs:
           expected_count=$((expected_count + 1))
         done
         expect ./.github/workflows/test-neo-cli-plugins.expect "$expected_count"
-      
+
   Release:
     if: github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
     needs: Test
@@ -397,7 +397,17 @@ jobs:
     - name: Publish core packages to NuGet
       if: steps.check_tag.outputs.statusCode == '404'
       run: |
+        set -euo pipefail
         dotnet pack -o out -c Release
+        # src/* stays unpackable (CLI/GUI). ConsoleService is the library package and must be packed on its own.
+        dotnet pack src/Neo.ConsoleService/Neo.ConsoleService.csproj -c Release -o out -p:IsPackable=true
+
+        shopt -s nullglob
+        console_pkgs=(out/Neo.ConsoleService.*.nupkg)
+        if [ ${#console_pkgs[@]} -eq 0 ]; then
+          echo "Error: Neo.ConsoleService package was not produced"
+          exit 1
+        fi
 
         # Push only non-plugin packages here (plugins handled in a separate step)
         for pkg in out/*.nupkg; do
