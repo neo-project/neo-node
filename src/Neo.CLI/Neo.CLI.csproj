@@ -12,8 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
-    <PackageReference Include="Neo" Version="3.11.3" />
+    <PackageReference Include="Neo" Version="3.11.4-CI02253" />
     <PackageReference Include="System.CommandLine" Version="3.0.1" />
   </ItemGroup>
 

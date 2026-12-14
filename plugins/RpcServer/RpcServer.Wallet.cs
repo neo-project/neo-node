@@ -259,6 +259,10 @@ partial class RpcServer
         {
             throw new RpcException(RpcError.WalletNotSupported);
         }
+        catch (FormatException)
+        {
+            throw new RpcException(RpcError.WalletNotSupported);
+        }
         catch (InvalidOperationException)
         {
             throw new RpcException(RpcError.WalletNotSupported.WithData("Invalid password."));
