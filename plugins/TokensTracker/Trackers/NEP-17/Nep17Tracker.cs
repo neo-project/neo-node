@@ -212,7 +212,10 @@ class Nep17Tracker : TrackerBase
 
     private void AddNep17Transfers(byte dbPrefix, UInt160 userScriptHash, ulong startTime, ulong endTime, JArray parentJArray)
     {
-        foreach (var (key, value) in QueryTransfersDescending<Nep17TransferKey, TokenTransfer>(dbPrefix, userScriptHash, startTime, endTime).Take((int)_maxResults))
+        // Reverse the selected records so stable timestamp sorting keeps the original order of equal timestamps.
+        var transferPairs = QueryTransfersDescending<Nep17TransferKey, TokenTransfer>(dbPrefix, userScriptHash, startTime, endTime)
+            .Take((int)_maxResults).Reverse();
+        foreach (var (key, value) in transferPairs.OrderByDescending(l => l.key.TimestampMS))
         {
             parentJArray.Add(ToJson(key, value));
         }

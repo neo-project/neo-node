@@ -70,6 +70,35 @@ public class UT_TransferResultLimit
         Assert.AreEqual(1, received[1]!["blockindex"]!.AsNumber());
     }
 
+    [TestMethod]
+    public void TransferRpcPreservesEqualTimestampOrderWhenLimited()
+    {
+        using var store = new MemoryStore();
+        using var system = CreateSystem();
+        var user = Address(1);
+        var asset = Address(3);
+        foreach (var (timestamp, index) in new (ulong, uint)[] { (1000, 0), (2000, 0), (3000, 0), (3000, 1) })
+        {
+            foreach (byte prefix in new byte[] { 0xe9, 0xea })
+                PutTransfer(store, prefix, new Nep17TransferKey(user, timestamp, asset, index));
+            foreach (byte prefix in new byte[] { 0xf9, 0xfa })
+                PutTransfer(store, prefix, new Nep11TransferKey(user, timestamp, asset, new byte[] { 1 }, index));
+        }
+
+        var address = new Address(user, system.Settings.AddressVersion);
+        using var nep17 = new Nep17Tracker(store, 3, true, system);
+        using var nep11 = new Nep11Tracker(store, 3, true, system);
+
+        var nep17Transfers = nep17.GetNep17Transfers(address, 1000, 3000);
+        var nep11Transfers = nep11.GetNep11Transfers(address, 1000, 3000);
+        var expected = new[] { "3000/0", "3000/1", "2000/0" };
+        foreach (var side in new[] { "sent", "received" })
+        {
+            CollectionAssert.AreEqual(expected, JsonEntries((JArray)nep17Transfers[side]!), $"NEP-17 {side}");
+            CollectionAssert.AreEqual(expected, JsonEntries((JArray)nep11Transfers[side]!), $"NEP-11 {side}");
+        }
+    }
+
     private static void PutTransfer(IStore store, byte prefix, ISerializable key, uint blockIndex = 1)
     {
         var value = new TokenTransfer { UserScriptHash = Address(4), BlockIndex = blockIndex, TxHash = UInt256.Zero, Amount = 1 };
@@ -78,6 +107,9 @@ public class UT_TransferResultLimit
 
     private static ulong[] JsonTimestamps(JArray transfers) =>
         transfers.Select(t => (ulong)t!["timestamp"]!.AsNumber()).ToArray();
+
+    private static string[] JsonEntries(JArray transfers) =>
+        transfers.Select(t => $"{t!["timestamp"]!.AsNumber()}/{t["transfernotifyindex"]!.AsNumber()}").ToArray();
 
     private static UInt160 Address(byte value) =>
         new(Enumerable.Repeat(value, UInt160.Length).ToArray());
