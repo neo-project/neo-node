@@ -175,6 +175,33 @@ public partial class UT_RpcServer
     }
 
     [TestMethod]
+    public void TestInvokeScriptPreservesPerItemResponseSize()
+    {
+        using var scriptBuilder = new ScriptBuilder();
+        scriptBuilder.EmitPush(new byte[80]);
+        scriptBuilder.Emit(OpCode.DUP);
+
+        var settings = RpcServersSettings.Default with { MaxItemResponseSize = 150 };
+        var rpcServer = new RpcServer(_neoSystem, settings);
+        var result = (JObject)rpcServer.InvokeScript(scriptBuilder.ToArray());
+        var stack = (JArray)result["stack"];
+
+        Assert.AreEqual(nameof(VMState.HALT), result["state"].AsString());
+        Assert.HasCount(2, stack);
+        Assert.AreEqual(nameof(ByteString), stack[0]["type"].AsString());
+        Assert.AreEqual(nameof(ByteString), stack[1]["type"].AsString());
+
+        var limitedServer = new RpcServer(_neoSystem, settings with { MaxResultStackSize = 150 });
+        var limitedResult = (JObject)limitedServer.InvokeScript(scriptBuilder.ToArray());
+        var limitedStack = (JArray)limitedResult["stack"];
+
+        Assert.AreEqual(nameof(VMState.HALT), limitedResult["state"].AsString());
+        Assert.HasCount(2, limitedStack);
+        Assert.AreEqual(nameof(ByteString), limitedStack[0]["type"].AsString());
+        Assert.AreEqual("error: Max size reached.", limitedStack[1].AsString());
+    }
+
+    [TestMethod]
     public void TestInvokeFunction_FaultState()
     {
         // Attempt to call a non-existent method
@@ -320,6 +347,20 @@ public partial class UT_RpcServer
         var ex = Assert.ThrowsExactly<RpcException>(() => _rpcServer.InvokeScript(invalidBase64Script.AsParameter<byte[]>()));
         Assert.AreEqual(RpcError.InvalidParams.Code, ex.HResult);
         Assert.Contains(RpcError.InvalidParams.Message, ex.Message); // Fix based on test output
+    }
+
+    [TestMethod]
+    public void TestDiagnosticsRequireOptIn()
+    {
+        using var rpcServer = new RpcServer(_neoSystem, RpcServersSettings.Default);
+
+        var scriptError = Assert.ThrowsExactly<RpcException>(() =>
+            rpcServer.InvokeScript([(byte)OpCode.RET], default, useDiagnostic: true));
+        Assert.AreEqual(RpcError.AccessDenied.Code, scriptError.HResult);
+
+        var functionError = Assert.ThrowsExactly<RpcException>(() =>
+            rpcServer.InvokeFunction(s_neoHash, "symbol", useDiagnostic: true));
+        Assert.AreEqual(RpcError.AccessDenied.Code, functionError.HResult);
     }
 
     [TestMethod]

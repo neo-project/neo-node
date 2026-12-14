@@ -1,3 +1,5 @@
+set -e
+
 echo "Preparing neo node $1"
 NEO_DIR="neo-cli-$1"
 ARCHIVE="neo-cli.$1-linux-x64.tar.gz"
