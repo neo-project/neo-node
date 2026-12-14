@@ -42,7 +42,8 @@ partial class ConsensusService
                 return false;
             }
 
-            if (prepareResponseSentRound != (context.Block.Index, context.ViewNumber))
+            if (prepareResponseSentRound != (context.Block.Index, context.ViewNumber)
+                && !context.HasSentPrepareResponse(context.Block.Index, context.ViewNumber))
             {
                 // Timeout extension due to prepare response sent
                 // around 2*15/M=30.0/5 ~ 40% block time (for M=5)
@@ -53,6 +54,7 @@ partial class ConsensusService
                 var response = context.MakePrepareResponse();
                 if (response is not null)
                 {
+                    context.SavePrepareResponseSentRound(context.Block.Index, context.ViewNumber);
                     prepareResponseSentRound = (context.Block.Index, context.ViewNumber);
                     localNode.Tell(new LocalNode.SendDirectly(response));
                 }

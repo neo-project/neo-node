@@ -21,6 +21,7 @@
 //    rejects a conflicting RecoveryMessage when ViewChanging=true, and never emits a duplicate PrepareResponse.
 
 using Akka.Actor;
+using Akka.Pattern;
 using Microsoft.Extensions.Configuration;
 using Neo.Cryptography;
 using Neo.Cryptography.ECC;
@@ -129,10 +130,17 @@ public class UT_DBFT_EquivocationFixVerification
         public RealKeySigner[] Signers { get; }
         public IActorRef[] ConsensusActors { get; }
         public ConsensusService[] ConsensusInstances { get; }
+        private readonly IActorRef[] _localBridges;
+        private readonly IActorRef[] _taskBridges;
 
         private readonly ConcurrentDictionary<(int, UInt256), byte> _knownPerNode = new();
         public readonly ConcurrentDictionary<UInt256, Transaction> NetworkTxPool = new();
         public readonly ConcurrentBag<(int Validator, uint Height, byte View, UInt256 PrepHash)> EmittedPrepareResponses = [];
+        public volatile int RecoveryIsolatedNode = -1;
+        public volatile int BlockIsolatedNode = -1;
+        public volatile int ViewChangeIsolatedNode = -1;
+        public int SuppressedRecoveryMessages;
+        public int SuppressedBlocks;
         public volatile bool Disposed;
 
         public VerifyCluster(int n, uint networkMagic, uint msPerBlock = 150)
@@ -175,6 +183,8 @@ public class UT_DBFT_EquivocationFixVerification
             Signers = new RealKeySigner[n];
             ConsensusActors = new IActorRef[n];
             ConsensusInstances = new ConsensusService[n];
+            _localBridges = new IActorRef[n];
+            _taskBridges = new IActorRef[n];
 
             for (int i = 0; i < n; i++)
             {
@@ -190,11 +200,26 @@ public class UT_DBFT_EquivocationFixVerification
                 Systems[idx].ActorSystem.ActorOf(
                     Props.Create(() => new RelayObserverActor(idx, OnRelayResult)),
                     $"verify-obs-{idx}-{Guid.NewGuid():N}");
-                Action<ConsensusService> reg = svc => ConsensusInstances[idx] = svc;
-                ConsensusActors[idx] = Systems[idx].ActorSystem.ActorOf(
-                    Props.Create(() => new WiredConsensusService(Systems[idx], DbftSettings, Signers[idx], localBridge, taskBridge, reg)),
-                    $"verify-consensus-{idx}-{Guid.NewGuid():N}");
+                _localBridges[idx] = localBridge;
+                _taskBridges[idx] = taskBridge;
+                CreateConsensusActor(idx);
             }
+        }
+
+        private void CreateConsensusActor(int idx)
+        {
+            Action<ConsensusService> reg = svc => ConsensusInstances[idx] = svc;
+            ConsensusActors[idx] = Systems[idx].ActorSystem.ActorOf(
+                Props.Create(() => new WiredConsensusService(Systems[idx], DbftSettings, Signers[idx], _localBridges[idx], _taskBridges[idx], reg)),
+                $"verify-consensus-{idx}-{Guid.NewGuid():N}");
+        }
+
+        public void RestartValidator(int idx)
+        {
+            Assert.IsTrue(ConsensusActors[idx].GracefulStop(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult());
+            ConsensusInstances[idx] = null!;
+            CreateConsensusActor(idx);
+            ConsensusActors[idx].Tell(new ConsensusService.Start());
         }
 
         public void DeliverToNode(int to, ExtensiblePayload payload)
@@ -240,8 +265,13 @@ public class UT_DBFT_EquivocationFixVerification
 
                 for (int to = 0; to < N; to++)
                 {
-                    if (to != 1)
-                        DeliverToNode(to, payload);
+                    if (to == 1) continue;
+                    if (to == RecoveryIsolatedNode && consensusMsg is RecoveryMessage)
+                    {
+                        Interlocked.Increment(ref SuppressedRecoveryMessages);
+                        continue;
+                    }
+                    DeliverToNode(to, payload);
                 }
             }
         }
@@ -251,14 +281,21 @@ public class UT_DBFT_EquivocationFixVerification
             if (Disposed || rr.Result != VerifyResult.Succeed) return;
             if (rr.Inventory is ExtensiblePayload ep)
             {
+                if (nodeIdx == ViewChangeIsolatedNode && ConsensusMessage.DeserializeFrom(ep.Data) is ChangeView)
+                    return;
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(15);
                     if (Disposed) return;
                     for (int to = 0; to < N; to++)
                     {
-                        if (to != 1 && to != nodeIdx)
-                            DeliverToNode(to, ep);
+                        if (to == 1 || to == nodeIdx) continue;
+                        if (to == RecoveryIsolatedNode && ConsensusMessage.DeserializeFrom(ep.Data) is RecoveryMessage)
+                        {
+                            Interlocked.Increment(ref SuppressedRecoveryMessages);
+                            continue;
+                        }
+                        DeliverToNode(to, ep);
                     }
                 });
             }
@@ -266,8 +303,13 @@ public class UT_DBFT_EquivocationFixVerification
             {
                 for (int to = 0; to < N; to++)
                 {
-                    if (to != 1 && to != nodeIdx)
-                        Systems[to].Blockchain.Tell(blk.ToArray().AsSerializable<Block>());
+                    if (to == 1 || to == nodeIdx) continue;
+                    if (to == BlockIsolatedNode)
+                    {
+                        Interlocked.Increment(ref SuppressedBlocks);
+                        continue;
+                    }
+                    Systems[to].Blockchain.Tell(blk.ToArray().AsSerializable<Block>());
                 }
             }
         }
@@ -314,6 +356,29 @@ public class UT_DBFT_EquivocationFixVerification
                 ValidBlockEnd = height,
                 Sender = Contract.CreateSignatureRedeemScript(PubKeys[validatorIndex]).ToScriptHash(),
                 Data = resp.ToArray(),
+                Witness = Witness.Empty
+            };
+            ep.Witness = Signers[validatorIndex].SignExtensiblePayload(ep, Systems[0].StoreView, Settings.Network);
+            return ep;
+        }
+
+        public ExtensiblePayload SignChangeView(int validatorIndex, uint height, byte view)
+        {
+            var changeView = new ChangeView
+            {
+                BlockIndex = height,
+                ValidatorIndex = (byte)validatorIndex,
+                ViewNumber = view,
+                Timestamp = TimeProvider.Current.UtcNow.ToTimestampMS(),
+                Reason = ChangeViewReason.Timeout
+            };
+            var ep = new ExtensiblePayload
+            {
+                Category = "dBFT",
+                ValidBlockStart = 0,
+                ValidBlockEnd = height,
+                Sender = Contract.CreateSignatureRedeemScript(PubKeys[validatorIndex]).ToScriptHash(),
+                Data = changeView.ToArray(),
                 Witness = Witness.Empty
             };
             ep.Witness = Signers[validatorIndex].SignExtensiblePayload(ep, Systems[0].StoreView, Settings.Network);
@@ -489,6 +554,129 @@ public class UT_DBFT_EquivocationFixVerification
             Assert.AreEqual(1, emitted.Count, $"Node {i} emitted duplicate PrepareResponse after missing-tx recovery!");
             Assert.AreEqual(prA.Hash, emitted[0].PrepHash);
         }
+    }
+
+    [TestMethod]
+    public void SevenNode_SelectiveRecoveryDelivery_DifferentViewsConvergeWithoutFork()
+    {
+        using var cluster = new VerifyCluster(n: 7, networkMagic: 5195092u, msPerBlock: 1000);
+        int[] honest = [0, 2, 3, 4, 5, 6];
+        cluster.RecoveryIsolatedNode = 2;
+        cluster.BlockIsolatedNode = 2;
+        cluster.ViewChangeIsolatedNode = 2;
+        foreach (var i in honest)
+            cluster.ConsensusActors[i].Tell(new ConsensusService.Start());
+        Thread.Sleep(150);
+
+        ulong ts = Math.Max(TimeProvider.Current.UtcNow.ToTimestampMS(), cluster.Systems[0].GenesisBlock.Timestamp + 10);
+        var prA = cluster.SignPrepareRequest(1, 1, 0, 0xAAAA, ts);
+        var prB = cluster.SignPrepareRequest(1, 1, 0, 0xBBBB, ts + 1);
+        foreach (var i in new[] { 0, 2 }) cluster.DeliverToNode(i, prA);
+        foreach (var i in new[] { 3, 4, 5, 6 }) cluster.DeliverToNode(i, prB);
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+            !honest.All(i => cluster.EmittedPrepareResponses.Any(r => r.Validator == i && r.Height == 1 && r.View == 0)))
+            Thread.Sleep(10);
+        Assert.IsTrue(honest.All(i => cluster.EmittedPrepareResponses.Any(r => r.Validator == i && r.Height == 1 && r.View == 0)),
+            "The equivocation split was not established");
+
+        // Deliver a quorum of signed ChangeView messages only to node 2, modelling
+        // different message delivery order between peers.
+        foreach (var i in new[] { 1, 3, 4, 5, 6 })
+            cluster.DeliverToNode(2, cluster.SignChangeView(i, 1, 0));
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && cluster.GetContext(2).ViewNumber == 0)
+            Thread.Sleep(10);
+        Assert.AreEqual((byte)1, cluster.GetContext(2).ViewNumber, "Node 2 did not enter the next view");
+        Assert.AreEqual((byte)0, cluster.GetContext(0).ViewNumber, "The other minority validator should still be in view 0");
+        Assert.AreEqual(0u, cluster.GetHeight(2), "Node 2 received a block while isolated");
+
+        // Node 0 gets the quorum recovery and supplies the fifth honest Commit. Node 2
+        // receives no RecoveryMessage or block until the views have diverged.
+        int[] committing = [0, 3, 4, 5, 6];
+        deadline = DateTime.UtcNow.AddSeconds(20);
+        while (DateTime.UtcNow < deadline && !committing.All(i => cluster.GetHeight(i) >= 2))
+            Thread.Sleep(30);
+        foreach (var i in committing)
+            Assert.IsGreaterThanOrEqualTo(2u, cluster.GetHeight(i), $"Node {i} did not advance");
+        Assert.IsGreaterThan(0, cluster.SuppressedRecoveryMessages, "The test did not isolate RecoveryMessage delivery");
+        Assert.IsGreaterThan(0, cluster.SuppressedBlocks, "The test did not delay block delivery");
+        Assert.AreEqual(0u, cluster.GetHeight(2));
+
+        cluster.BlockIsolatedNode = -1;
+        for (uint h = 1; h <= 2; h++)
+        {
+            var block = NativeContract.Ledger.GetBlock(cluster.Systems[3].StoreView, h);
+            Assert.IsNotNull(block);
+            cluster.Systems[2].Blockchain.Tell(block.ToArray().AsSerializable<Block>());
+            deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && cluster.GetHeight(2) < h)
+                Thread.Sleep(10);
+            Assert.IsGreaterThanOrEqualTo(h, cluster.GetHeight(2), $"Node 2 did not accept block {h}");
+        }
+
+        for (uint h = 1; h <= 2; h++)
+        {
+            var expected = NativeContract.Ledger.GetBlockHash(cluster.Systems[3].StoreView, h);
+            foreach (var i in honest)
+                Assert.AreEqual(expected, NativeContract.Ledger.GetBlockHash(cluster.Systems[i].StoreView, h),
+                    $"Fork at height {h} on node {i}");
+        }
+        Assert.AreEqual(0xBBBBul, NativeContract.Ledger.GetBlock(cluster.Systems[2].StoreView, 1)!.Nonce);
+        foreach (var group in cluster.EmittedPrepareResponses.Where(r => r.Height == 1 && r.View == 0).GroupBy(r => r.Validator))
+            Assert.HasCount(1, group.ToArray(), $"Validator {group.Key} sent duplicate PrepareResponse");
+    }
+
+    [TestMethod]
+    public void RestartBeforeCommit_DoesNotSendSecondPrepareResponseForSameRound()
+    {
+        using var cluster = new VerifyCluster(n: 7, networkMagic: 5195091u, msPerBlock: 5000);
+        cluster.ConsensusActors[0].Tell(new ConsensusService.Start());
+
+        ulong ts = Math.Max(TimeProvider.Current.UtcNow.ToTimestampMS(), cluster.Systems[0].GenesisBlock.Timestamp + 10);
+        var prA = cluster.SignPrepareRequest(1, 1, 0, 0xAAAA, ts);
+        var prB = cluster.SignPrepareRequest(1, 1, 0, 0xBBBB, ts + 1);
+        cluster.DeliverToNode(0, prA);
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline &&
+            !cluster.EmittedPrepareResponses.Any(r => r.Validator == 0 && r.Height == 1 && r.View == 0))
+            Thread.Sleep(10);
+
+        var beforeRestart = cluster.GetContext(0);
+        Assert.IsTrue(beforeRestart.ResponseSent);
+        Assert.IsFalse(beforeRestart.CommitSent, "The validator must restart before sending Commit");
+        Assert.IsTrue(beforeRestart.HasSentPrepareResponse(1, 0));
+
+        cluster.RestartValidator(0);
+
+        var responses = new[] { 3, 4, 5, 6 }
+            .Select(i => cluster.SignPrepareResponse(i, 1, 0, prB.Hash))
+            .ToDictionary(p => ((PrepareResponse)ConsensusMessage.DeserializeFrom(p.Data)).ValidatorIndex);
+        var recovery = new RecoveryMessage
+        {
+            ChangeViewMessages = new Dictionary<byte, RecoveryMessage.ChangeViewPayloadCompact>(),
+            PrepareRequestMessage = (PrepareRequest)ConsensusMessage.DeserializeFrom(prB.Data),
+            PreparationHash = null,
+            PreparationMessages = new Dictionary<byte, RecoveryMessage.PreparationPayloadCompact>
+            {
+                [1] = new() { ValidatorIndex = 1, InvocationScript = prB.Witness.InvocationScript }
+            },
+            CommitMessages = new Dictionary<byte, RecoveryMessage.CommitPayloadCompact>()
+        };
+        foreach (var (index, response) in responses)
+            recovery.PreparationMessages[index] = new() { ValidatorIndex = index, InvocationScript = response.Witness.InvocationScript };
+        cluster.DeliverToNode(0, cluster.SignRecoveryMessage(3, recovery));
+
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && !cluster.GetContext(0).CommitSent)
+            Thread.Sleep(10);
+
+        Assert.IsTrue(cluster.GetContext(0).CommitSent, "The restarted validator failed to process the quorum proposal");
+        var emitted = cluster.EmittedPrepareResponses.Where(r => r.Validator == 0 && r.Height == 1 && r.View == 0).ToArray();
+        Assert.HasCount(1, emitted, "Restart emitted a second PrepareResponse in the same round");
+        Assert.AreEqual(prA.Hash, emitted[0].PrepHash);
     }
 
     [TestMethod]
