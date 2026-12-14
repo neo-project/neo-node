@@ -255,17 +255,13 @@ partial class RpcServer
         {
             wallet = Wallet.Open(path, password, system.Settings).NotNull_Or(RpcError.WalletNotSupported);
         }
-        catch (NullReferenceException)
-        {
-            throw new RpcException(RpcError.WalletNotSupported);
-        }
-        catch (FormatException)
-        {
-            throw new RpcException(RpcError.WalletNotSupported);
-        }
         catch (InvalidOperationException)
         {
             throw new RpcException(RpcError.WalletNotSupported.WithData("Invalid password."));
+        }
+        catch (Exception)
+        {
+            throw new RpcException(RpcError.WalletNotSupported);
         }
 
         return true;
