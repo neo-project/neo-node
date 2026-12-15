@@ -13,10 +13,10 @@ using Neo.Ledger;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Persistence.Providers;
-using Neo.Plugins.Trackers;
-using Neo.Plugins.Trackers.NEP_11;
 using Neo.Plugins.RpcServer;
 using Neo.Plugins.RpcServer.Model;
+using Neo.Plugins.Trackers;
+using Neo.Plugins.Trackers.NEP_11;
 using System.Reflection;
 
 namespace Neo.Plugins.TokensTracker.Tests;
