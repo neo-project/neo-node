@@ -14,6 +14,9 @@ using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Persistence.Providers;
 using Neo.Plugins.Trackers;
+using Neo.Plugins.Trackers.NEP_11;
+using Neo.Plugins.RpcServer;
+using Neo.Plugins.RpcServer.Model;
 using System.Reflection;
 
 namespace Neo.Plugins.TokensTracker.Tests;
@@ -21,6 +24,34 @@ namespace Neo.Plugins.TokensTracker.Tests;
 [TestClass]
 public class UT_TokensTracker
 {
+    [TestMethod]
+    public void MissingNep11ContractReturnsExecutionFailed()
+    {
+        var defaults = ProtocolSettings.Default;
+        var settings = new ProtocolSettings
+        {
+            Network = defaults.Network,
+            AddressVersion = defaults.AddressVersion,
+            StandbyCommittee = System.Collections.Immutable.ImmutableArray.Create(Neo.Cryptography.ECC.ECCurve.Secp256r1.G),
+            ValidatorsCount = 1,
+            SeedList = defaults.SeedList,
+            MillisecondsPerBlock = defaults.MillisecondsPerBlock,
+            MaxValidUntilBlockIncrement = defaults.MaxValidUntilBlockIncrement,
+            MaxTransactionsPerBlock = defaults.MaxTransactionsPerBlock,
+            MemoryPoolMaxTransactions = defaults.MemoryPoolMaxTransactions,
+            MaxTraceableBlocks = defaults.MaxTraceableBlocks,
+            InitialGasDistribution = defaults.InitialGasDistribution,
+            Hardforks = defaults.Hardforks
+        };
+        using var system = new NeoSystem(settings, new MemoryProvider());
+        using var store = new MemoryStore();
+        using var tracker = new Nep11Tracker(store, 100, false, system);
+        var address = new Address(UInt160.Zero, system.Settings.AddressVersion);
+
+        var exception = Assert.ThrowsExactly<RpcException>(() => tracker.GetNep11Properties(address, "00"));
+        Assert.AreEqual(RpcError.ExecutionFailed.Code, exception.HResult);
+    }
+
     [TestMethod]
     public void CommittingUsesAnIndependentSnapshotForEachTracker()
     {

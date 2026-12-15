@@ -355,13 +355,20 @@ public partial class RpcServer : IDisposable
         }
         catch (Exception ex) when (ex is not RpcException)
         {
-            // Unwrap the exception to get the original error code
             var unwrapped = UnwrapException(ex);
+            var error = unwrapped switch
+            {
+                RpcException rpcException => rpcException.GetError(),
+                ArgumentException or FormatException or IndexOutOfRangeException or EndOfStreamException
+                    => RpcError.InvalidParams.WithData(unwrapped.Message),
+                _ => RpcError.InternalServerError.WithData(unwrapped.Message)
+            };
 #if DEBUG
             return CreateErrorResponse(request["id"],
-                RpcErrorFactory.NewCustomError(unwrapped.HResult, unwrapped.Message, unwrapped.StackTrace ?? string.Empty));
+                RpcErrorFactory.NewCustomError(error.Code, error.Message,
+                    $"{error.Data}\n{unwrapped.StackTrace}"));
 #else
-            return CreateErrorResponse(request["id"], RpcErrorFactory.NewCustomError(unwrapped.HResult, unwrapped.Message));
+            return CreateErrorResponse(request["id"], error);
 #endif
         }
         catch (RpcException ex)

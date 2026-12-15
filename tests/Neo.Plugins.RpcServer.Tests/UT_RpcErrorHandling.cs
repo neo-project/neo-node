@@ -32,6 +32,51 @@ public class UT_RpcErrorHandling
     private NEP6Wallet _wallet;
     private WalletAccount _walletAccount;
 
+    [TestMethod]
+    public async Task InvalidHandlerParametersUseInvalidParamsCode()
+    {
+        _rpcServer.RegisterMethods(new FaultingHandler());
+        foreach (var (method, parameters) in new (string, JArray)[]
+        {
+            ("getunclaimedgas", new JArray()),
+            ("getcontractstate", new JArray { "zz" }),
+            ("formatfailure", new JArray())
+        })
+        {
+            var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 1,
+                ["method"] = method,
+                ["params"] = parameters
+            });
+            Assert.AreEqual(RpcError.InvalidParams.Code, response!["error"]!["code"]!.AsNumber());
+        }
+    }
+
+    [TestMethod]
+    public async Task UnexpectedHandlerExceptionUsesInternalErrorCode()
+    {
+        _rpcServer.RegisterMethods(new FaultingHandler());
+        var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "faultingmethod",
+            ["params"] = new JArray()
+        });
+        Assert.AreEqual(RpcError.InternalServerError.Code, response!["error"]!["code"]!.AsNumber());
+    }
+
+    private sealed class FaultingHandler
+    {
+        [RpcMethod]
+        public JToken FaultingMethod() => throw new InvalidOperationException("Unexpected failure");
+
+        [RpcMethod]
+        public JToken FormatFailure() => throw new FormatException("Invalid token ID");
+    }
+
     [TestInitialize]
     public void TestSetup()
     {

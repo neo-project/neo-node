@@ -133,6 +133,10 @@ public class UT_LogReader
     [TestMethod]
     public async Task Test_GetApplicationLog()
     {
+        var unknown = Assert.ThrowsExactly<RpcException>(() =>
+            s_neoSystemFixture.logReader.GetApplicationLog(UInt256.Zero));
+        Assert.AreEqual(RpcError.UnknownScriptContainer.Code, unknown.HResult);
+
         NeoSystem system = s_neoSystemFixture._neoSystem;
         Block block = s_neoSystemFixture.block;
         await system.Blockchain.Ask(block, cancellationToken: CancellationToken.None);  // persist the block
