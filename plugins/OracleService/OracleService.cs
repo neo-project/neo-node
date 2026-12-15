@@ -324,12 +324,12 @@ public sealed class OracleService : Plugin
         await Task.WhenAll(tasks);
     }
 
-    private async Task ProcessRequestAsync(DataCache snapshot, OracleRequest req, CancellationToken cancellation)
+    internal async Task ProcessRequestAsync(DataCache snapshot, OracleRequest req, CancellationToken cancellation,
+        OracleRetryState retryState = null)
     {
         PluginLogger?.Information("Process oracle request start: {OriginalTxid} <{Url}>", req.OriginalTxid, req.Url);
 
-        uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
-        var retryState = GetRetryState(snapshot, height);
+        retryState ??= GetRetryState(snapshot, NativeContract.Ledger.CurrentIndex(snapshot) + 1);
         var readyRequests = new List<(ulong Id, OracleRequest Request, Transaction BackupTx)>();
         foreach (var (requestId, request) in NativeContract.Oracle.GetRequestsByUrl(snapshot, req.Url))
         {
@@ -422,14 +422,18 @@ public sealed class OracleService : Plugin
             {
                 using (var snapshot = _system.GetSnapshotCache())
                 {
-                    SyncPendingQueue(snapshot);
-                    var retryState = GetRetryState(snapshot, NativeContract.Ledger.CurrentIndex(snapshot) + 1);
-                    foreach (var (id, request) in NativeContract.Oracle.GetRequests(snapshot))
+                    var requests = NativeContract.Oracle.GetRequests(snapshot).ToArray();
+                    SyncPendingQueue(requests.Select(p => p.Item1).ToHashSet());
+                    OracleRetryState retryState = null;
+                    var processedUrls = new HashSet<string>();
+                    foreach (var (id, request) in requests)
                     {
                         if (cancellation.IsCancellationRequested) break;
-                        if (!finishedCache.ContainsKey(id) && CanRetryRequest(id, retryState)
-                            && (!pendingQueue.TryGetValue(id, out OracleTask task) || task.Tx is null))
-                            await ProcessRequestAsync(snapshot, request, cancellation);
+                        if (finishedCache.ContainsKey(id) || (pendingQueue.TryGetValue(id, out OracleTask task) && task.Tx is not null))
+                            continue;
+                        retryState ??= GetRetryState(snapshot, NativeContract.Ledger.CurrentIndex(snapshot) + 1);
+                        if (CanRetryRequest(id, retryState) && processedUrls.Add(request.Url))
+                            await ProcessRequestAsync(snapshot, request, cancellation, retryState);
                     }
                 }
                 if (cancellation.IsCancellationRequested) break;
@@ -456,16 +460,16 @@ public sealed class OracleService : Plugin
     }
 
 
-    private void SyncPendingQueue(DataCache snapshot)
+    private void SyncPendingQueue(HashSet<ulong> onChainRequestIds)
     {
-        var offChainRequests = NativeContract.Oracle.GetRequests(snapshot).ToDictionary(r => r.Item1, r => r.Item2);
-        var onChainRequests = pendingQueue.Keys.Except(offChainRequests.Keys);
-        foreach (var onChainRequest in onChainRequests)
+        foreach (var id in pendingQueue.Keys)
         {
-            pendingQueue.TryRemove(onChainRequest, out _);
+            if (!onChainRequestIds.Contains(id)) pendingQueue.TryRemove(id, out _);
         }
-        foreach (var id in deferredRequests.Keys.Except(offChainRequests.Keys))
-            deferredRequests.TryRemove(id, out _);
+        foreach (var id in deferredRequests.Keys)
+        {
+            if (!onChainRequestIds.Contains(id)) deferredRequests.TryRemove(id, out _);
+        }
     }
 
     private OracleRetryState GetRetryState(DataCache snapshot, uint height)

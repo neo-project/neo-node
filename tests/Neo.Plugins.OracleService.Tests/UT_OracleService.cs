@@ -399,17 +399,15 @@ public class UT_OracleService
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(oracle, s_wallet);
         var protocol = new TrackingProtocol();
         oracle.protocols["tracked"] = protocol;
-        var process = typeof(OracleService).GetMethod("ProcessRequestAsync",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        await (Task)process.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
-        await (Task)process.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
+        await oracle.ProcessRequestAsync(snapshot, request, CancellationToken.None);
+        await oracle.ProcessRequestAsync(snapshot, request, CancellationToken.None);
         Assert.AreEqual(0, protocol.ProcessCalls);
         Assert.IsFalse(oracle.finishedCache.ContainsKey(1));
         Assert.IsNotNull(NativeContract.Oracle.GetRequest(snapshot, 1));
 
         snapshot.GetAndChange(roleKey).Value = BinarySerializer.Serialize(
             new Neo.VM.Types.Array { nodes[0] }, Neo.VM.ExecutionEngineLimits.Default);
-        await (Task)process.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
+        await oracle.ProcessRequestAsync(snapshot, request, CancellationToken.None);
         Assert.AreEqual(1, protocol.ProcessCalls);
     }
 
