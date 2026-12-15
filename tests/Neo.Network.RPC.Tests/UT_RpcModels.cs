@@ -139,7 +139,9 @@ public class UT_RpcModels
         var item = (VMArray)Utility.StackItemFromJson(json);
         Assert.AreEqual(2, item.Count);
         Assert.AreEqual(1, (long)item[0].GetInteger());
-        Assert.AreEqual(StackItemType.Any, item[1].Type);
+        // The serialization error reported by the node is kept as the item's value.
+        Assert.AreEqual(StackItemType.ByteString, item[1].Type);
+        Assert.AreEqual("error: Max size reached.", item[1].GetString());
     }
 
     [TestMethod()]

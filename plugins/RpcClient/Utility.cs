@@ -254,12 +254,18 @@ public static class Utility
     /// <summary>
     /// Converts a stack item JSON token into a <see cref="StackItem"/>.
     /// A node reports an item it cannot serialize as an error string instead of an object.
-    /// Such an entry carries no value, so it becomes <see cref="StackItem.Null"/> and the
-    /// remaining items keep their position.
+    /// Such an entry becomes a <see cref="ByteString"/> holding that error, so the error is
+    /// not lost and the remaining items keep their position.
     /// </summary>
     public static StackItem StackItemFromJson(JToken json)
     {
-        if (json is not JObject obj) return StackItem.Null;
+        if (json is not JObject obj)
+        {
+            // A serialized item is always an object, a plain string can only be an error.
+            return json is JString value
+                ? new ByteString(Neo.Utility.StrictUTF8.GetBytes(value.Value))
+                : throw new FormatException($"Invalid stack item JSON: {json}");
+        }
         StackItemType type = obj["type"].GetEnum<StackItemType>();
         switch (type)
         {
