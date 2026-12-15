@@ -353,22 +353,27 @@ public class UT_OracleService
     public void DeferredRequestsRetryAfterStateChangesWithoutFinishing()
     {
         using var oracle = new OracleService();
-        oracle.DeferRequest(1, 100);
-        Assert.IsFalse(oracle.CanRetryRequest(1, 100));
-        Assert.IsTrue(oracle.CanRetryRequest(1, 101));
-        Assert.IsTrue(oracle.CanRetryRequest(2, 100));
+        var firstNode = new KeyPair(Enumerable.Repeat((byte)1, 32).ToArray()).PublicKey;
+        var secondNode = new KeyPair(Enumerable.Repeat((byte)2, 32).ToArray()).PublicKey;
+        var initialState = new OracleService.OracleRetryState([firstNode], 1000, 30);
+        oracle.DeferRequest(1, initialState);
+        Assert.IsFalse(oracle.CanRetryRequest(1, new([firstNode], 1000, 30)));
+        Assert.IsTrue(oracle.CanRetryRequest(1, new([secondNode], 1000, 30)));
+        Assert.IsTrue(oracle.CanRetryRequest(1, new([firstNode], 1001, 30)));
+        Assert.IsTrue(oracle.CanRetryRequest(1, new([firstNode], 1000, 31)));
+        Assert.IsTrue(oracle.CanRetryRequest(2, initialState));
         Assert.IsFalse(oracle.finishedCache.ContainsKey(1));
     }
 
     [TestMethod]
-    public async Task UnaffordableResponseIsDeferredWithoutStoppingProcessing()
+    public async Task UnaffordableResponseSkipsUrlUntilOracleSetChanges()
     {
         using var snapshot = TestBlockchain.GetTestSnapshotCache();
         var request = new OracleRequest
         {
             OriginalTxid = UInt256.Zero,
             GasForResponse = 10_000_000,
-            Url = "unsupported://example.invalid",
+            Url = "tracked://example.invalid",
             Filter = "",
             CallbackContract = UInt160.Zero,
             CallbackMethod = "callback",
@@ -386,17 +391,26 @@ public class UT_OracleService
         var nodes = new Neo.VM.Types.Array(Enumerable.Range(1, 9)
             .Select(i => new KeyPair(Enumerable.Repeat((byte)i, 32).ToArray()).PublicKey)
             .OrderBy(p => p).Select(p => (Neo.VM.Types.StackItem)(Neo.VM.Types.ByteString)p.EncodePoint(true)));
-        snapshot.Add(NativeContract.RoleManagement.CreateStorageKey((byte)Role.Oracle, 0u),
+        var roleKey = NativeContract.RoleManagement.CreateStorageKey((byte)Role.Oracle, 0u);
+        snapshot.Add(roleKey,
             new(BinarySerializer.Serialize(nodes, Neo.VM.ExecutionEngineLimits.Default)));
         using var oracle = new OracleService { _system = s_theNeoSystem };
+        typeof(OracleService).GetField("wallet",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(oracle, s_wallet);
+        var protocol = new TrackingProtocol();
+        oracle.protocols["tracked"] = protocol;
         var process = typeof(OracleService).GetMethod("ProcessRequestAsync",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
         await (Task)process.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
-        uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
-        Assert.IsFalse(oracle.CanRetryRequest(1, height));
-        Assert.IsTrue(oracle.CanRetryRequest(1, height + 1));
+        await (Task)process.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
+        Assert.AreEqual(0, protocol.ProcessCalls);
         Assert.IsFalse(oracle.finishedCache.ContainsKey(1));
         Assert.IsNotNull(NativeContract.Oracle.GetRequest(snapshot, 1));
+
+        snapshot.GetAndChange(roleKey).Value = BinarySerializer.Serialize(
+            new Neo.VM.Types.Array { nodes[0] }, Neo.VM.ExecutionEngineLimits.Default);
+        await (Task)process.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
+        Assert.AreEqual(1, protocol.ProcessCalls);
     }
 
     [TestMethod]
@@ -487,6 +501,7 @@ public class UT_OracleService
     private sealed class TrackingProtocol : IOracleProtocol
     {
         public bool Disposed { get; private set; }
+        public int ProcessCalls { get; private set; }
 
         public void Configure()
         {
@@ -499,6 +514,7 @@ public class UT_OracleService
 
         public Task<(OracleResponseCode, string)> ProcessAsync(Uri uri, CancellationToken cancellation)
         {
+            ProcessCalls++;
             return Task.FromResult((OracleResponseCode.Success, string.Empty));
         }
     }

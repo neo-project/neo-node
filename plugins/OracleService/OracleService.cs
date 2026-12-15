@@ -48,7 +48,7 @@ public sealed class OracleService : Plugin
     private Wallet wallet;
     private readonly ConcurrentDictionary<ulong, OracleTask> pendingQueue = new();
     internal readonly ConcurrentDictionary<ulong, DateTime> finishedCache = new();
-    private readonly ConcurrentDictionary<ulong, uint> deferredRequests = new();
+    private readonly ConcurrentDictionary<ulong, OracleRetryState> deferredRequests = new();
     private Timer timer;
     internal CancellationTokenSource cancelSource = new();
     internal OracleStatus status = OracleStatus.Unstarted;
@@ -329,16 +329,44 @@ public sealed class OracleService : Plugin
         PluginLogger?.Information("Process oracle request start: {OriginalTxid} <{Url}>", req.OriginalTxid, req.Url);
 
         uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
+        var retryState = GetRetryState(snapshot, height);
+        var readyRequests = new List<(ulong Id, OracleRequest Request, Transaction BackupTx)>();
+        foreach (var (requestId, request) in NativeContract.Oracle.GetRequestsByUrl(snapshot, req.Url))
+        {
+            if (!CanRetryRequest(requestId, retryState)) continue;
+
+            var emptyResponse = new OracleResponse
+            {
+                Id = requestId,
+                Code = OracleResponseCode.InsufficientFunds,
+                Result = Array.Empty<byte>()
+            };
+            var emptyTx = CreateResponseTx(snapshot, request, emptyResponse, retryState.OracleNodes, _system.Settings);
+            var backupTx = emptyTx is null ? null : CreateResponseTx(snapshot, request, new OracleResponse
+            {
+                Id = requestId,
+                Code = OracleResponseCode.ConsensusUnreachable,
+                Result = Array.Empty<byte>()
+            }, retryState.OracleNodes, _system.Settings, true);
+
+            if (emptyTx is null || backupTx is null)
+            {
+                DeferRequest(requestId, retryState);
+                PluginLogger?.Warning("Cannot build an empty Oracle response for request {RequestId}; waiting for oracle roles or fees to change", requestId);
+                continue;
+            }
+            readyRequests.Add((requestId, request, backupTx));
+        }
+
+        if (readyRequests.Count == 0) return;
 
         (OracleResponseCode code, string data) = await ProcessUrlAsync(req.Url, cancellation);
 
         PluginLogger?.Information("Process oracle request end: {OriginalTxid} <{Url}>, responseCode:{ResponseCode}, response:{Response}",
             req.OriginalTxid, req.Url, code, data);
 
-        var oracleNodes = NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height);
-        foreach (var (requestId, request) in NativeContract.Oracle.GetRequestsByUrl(snapshot, req.Url))
+        foreach (var (requestId, request, backupTx) in readyRequests)
         {
-            if (!CanRetryRequest(requestId, height)) continue;
             var result = Array.Empty<byte>();
             var responseCode = code;
             if (responseCode == OracleResponseCode.Success)
@@ -354,19 +382,12 @@ public sealed class OracleService : Plugin
                 }
             }
             var response = new OracleResponse() { Id = requestId, Code = responseCode, Result = result };
-            var responseTx = CreateResponseTx(snapshot, request, response, oracleNodes, _system.Settings);
-            var backupTx = CreateResponseTx(snapshot, request, new OracleResponse()
-            {
-                Code = OracleResponseCode.ConsensusUnreachable,
-                Id = requestId,
-                Result = Array.Empty<byte>()
-            }, oracleNodes, _system.Settings, true);
+            var responseTx = CreateResponseTx(snapshot, request, response, retryState.OracleNodes, _system.Settings);
 
-            if (responseTx is null || backupTx is null)
+            if (responseTx is null)
             {
-                // Keep the on-chain request eligible for retry when fees or oracle roles change.
-                DeferRequest(requestId, height);
-                PluginLogger?.Warning("Cannot build an Oracle response for request {RequestId} at height {Height}; retrying after the next block", requestId, height);
+                DeferRequest(requestId, retryState);
+                PluginLogger?.Warning("Cannot build an Oracle response for request {RequestId}; waiting for oracle roles or fees to change", requestId);
                 continue;
             }
             deferredRequests.TryRemove(requestId, out _);
@@ -375,11 +396,10 @@ public sealed class OracleService : Plugin
                 req.OriginalTxid, requestId, responseTx.Hash, responseCode, result.ToHexString(), responseTx.ValidUntilBlock, backupTx.Hash, backupTx.ValidUntilBlock);
 
             var tasks = new List<Task>();
-            ECPoint[] oraclePublicKeys = NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height);
             foreach (var account in wallet.GetAccounts())
             {
                 var oraclePub = account.GetKey()?.PublicKey;
-                if (!account.HasKey || account.Lock || !oraclePublicKeys.Contains(oraclePub)) continue;
+                if (!account.HasKey || account.Lock || !retryState.OracleNodes.Contains(oraclePub)) continue;
 
                 var txSign = responseTx.Sign(account.GetKey(), _system.Settings.Network);
                 var backTxSign = backupTx.Sign(account.GetKey(), _system.Settings.Network);
@@ -403,10 +423,11 @@ public sealed class OracleService : Plugin
                 using (var snapshot = _system.GetSnapshotCache())
                 {
                     SyncPendingQueue(snapshot);
+                    var retryState = GetRetryState(snapshot, NativeContract.Ledger.CurrentIndex(snapshot) + 1);
                     foreach (var (id, request) in NativeContract.Oracle.GetRequests(snapshot))
                     {
                         if (cancellation.IsCancellationRequested) break;
-                        if (!finishedCache.ContainsKey(id) && CanRetryRequest(id, NativeContract.Ledger.CurrentIndex(snapshot) + 1)
+                        if (!finishedCache.ContainsKey(id) && CanRetryRequest(id, retryState)
                             && (!pendingQueue.TryGetValue(id, out OracleTask task) || task.Tx is null))
                             await ProcessRequestAsync(snapshot, request, cancellation);
                     }
@@ -447,11 +468,29 @@ public sealed class OracleService : Plugin
             deferredRequests.TryRemove(id, out _);
     }
 
-    internal bool CanRetryRequest(ulong requestId, uint height)
-        => !deferredRequests.TryGetValue(requestId, out var deferredHeight) || deferredHeight != height;
+    private OracleRetryState GetRetryState(DataCache snapshot, uint height)
+        => new(
+            NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height),
+            NativeContract.Policy.GetFeePerByte(snapshot),
+            NativeContract.Policy.GetExecFeeFactorWithDecimals(_system.Settings, snapshot, height - 1));
 
-    internal void DeferRequest(ulong requestId, uint height)
-        => deferredRequests[requestId] = height;
+    internal bool CanRetryRequest(ulong requestId, OracleRetryState state)
+        => !deferredRequests.TryGetValue(requestId, out var deferredState) || !deferredState.Matches(state);
+
+    internal void DeferRequest(ulong requestId, OracleRetryState state)
+        => deferredRequests[requestId] = state;
+
+    internal sealed class OracleRetryState(ECPoint[] oracleNodes, long feePerByte, System.Numerics.BigInteger execFeeFactor)
+    {
+        public ECPoint[] OracleNodes { get; } = oracleNodes;
+
+        public bool Matches(OracleRetryState other)
+            => FeePerByte == other.FeePerByte && ExecFeeFactor == other.ExecFeeFactor
+                && OracleNodes.SequenceEqual(other.OracleNodes);
+
+        private long FeePerByte { get; } = feePerByte;
+        private System.Numerics.BigInteger ExecFeeFactor { get; } = execFeeFactor;
+    }
 
     private async Task<(OracleResponseCode, string)> ProcessUrlAsync(string url, CancellationToken cancellation)
     {
