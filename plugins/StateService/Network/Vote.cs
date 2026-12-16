@@ -16,6 +16,7 @@ namespace Neo.Plugins.StateService.Network;
 
 class Vote : ISerializable
 {
+    internal const int SignatureLength = 64;
     public int ValidatorIndex;
     public uint RootIndex;
     public ReadOnlyMemory<byte> Signature;
@@ -33,6 +34,8 @@ class Vote : ISerializable
     {
         ValidatorIndex = reader.ReadInt32();
         RootIndex = reader.ReadUInt32();
-        Signature = reader.ReadVarMemory(64);
+        Signature = reader.ReadVarMemory(SignatureLength);
+        if (Signature.Length != SignatureLength)
+            throw new FormatException($"Vote signature must be {SignatureLength} bytes.");
     }
 }

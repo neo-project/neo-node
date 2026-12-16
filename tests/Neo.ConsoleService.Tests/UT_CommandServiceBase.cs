@@ -154,6 +154,27 @@ public class UT_CommandServiceBase
     }
 
     [TestMethod]
+    [DataRow("true", true)]
+    [DataRow("1", true)]
+    [DataRow("yes", true)]
+    [DataRow("y", true)]
+    [DataRow("false", false)]
+    [DataRow("0", false)]
+    [DataRow("no", false)]
+    [DataRow("n", false)]
+    public void TestParseBoolValues(string input, bool expected)
+    {
+        var service = new TestConsoleService();
+        var method = typeof(TestConsoleService).GetMethod("TestMethod");
+
+        var sequential = service.ParseSequentialArguments(method, $"test hello 42 {input}".Tokenize()[1..].Trim());
+        Assert.AreEqual(expected, sequential[2]);
+
+        var indicator = service.ParseIndicatorArguments(method, $"test --strParam hello --intParam 42 --boolParam {input}".Tokenize()[1..]);
+        Assert.AreEqual(expected, indicator[2]);
+    }
+
+    [TestMethod]
     public void TestOnCommand()
     {
         var service = new TestConsoleService();

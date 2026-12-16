@@ -212,4 +212,73 @@ public class UT_LogReader
         Assert.AreEqual(neoLogs[0].eventLog.ScriptHash, NativeContract.NEO.Hash);
         Assert.AreEqual(1, neoLogs[0].eventLog.State[2]);
     }
+
+    [TestMethod]
+    public async Task Test_GetApplicationLog_ReportsUnserializableStackItem()
+    {
+        NeoSystem system = s_neoSystemFixture._neoSystem;
+        Block firstBlock = s_neoSystemFixture.block;
+        await system.Blockchain.Ask(firstBlock, cancellationToken: CancellationToken.None);
+
+        // Nest an array deeper than the JSON nesting limit while staying well inside the VM
+        // limits, so the execution itself succeeds and only the reporting can fail.
+        using ScriptBuilder sb = new();
+        sb.Emit(OpCode.NEWARRAY0);
+        for (var i = 0; i < 40; i++)
+        {
+            sb.EmitPush(1);
+            sb.Emit(OpCode.PACK);
+        }
+
+        var tx = new Transaction
+        {
+            Nonce = 234,
+            ValidUntilBlock = NativeContract.Ledger.CurrentIndex(system.GetSnapshotCache()) + system.Settings.MaxValidUntilBlockIncrement,
+            Signers = [new Signer() { Account = MultisigScriptHash, Scopes = WitnessScope.CalledByEntry }],
+            Attributes = Array.Empty<TransactionAttribute>(),
+            Script = sb.ToArray(),
+            NetworkFee = 100_0000,
+            SystemFee = 100_0000,
+            Witnesses = []
+        };
+        var signature = tx.Sign(s_neoSystemFixture._walletAccount.GetKey(), system.Settings.Network);
+        tx.Witnesses = [new Witness
+        {
+            InvocationScript = new byte[] { (byte)OpCode.PUSHDATA1, (byte)signature.Length }.Concat(signature).ToArray(),
+            VerificationScript = MultisigScript,
+        }];
+
+        var block = new Block
+        {
+            Header = new Header
+            {
+                Version = 0,
+                PrevHash = firstBlock.Hash,
+                MerkleRoot = MerkleTree.ComputeRoot(new UInt256[] { tx.Hash }),
+                Timestamp = firstBlock.Timestamp + 15_000,
+                Index = firstBlock.Index + 1,
+                NextConsensus = firstBlock.NextConsensus,
+                Witness = null!
+            },
+            Transactions = [tx],
+        };
+        signature = block.Sign(s_neoSystemFixture._walletAccount.GetKey(), system.Settings.Network);
+        block.Header.Witness = new Witness
+        {
+            InvocationScript = new byte[] { (byte)OpCode.PUSHDATA1, (byte)signature.Length }.Concat(signature).ToArray(),
+            VerificationScript = MultisigScript,
+        };
+        await system.Blockchain.Ask(block, cancellationToken: CancellationToken.None);
+
+        JObject txJson = (JObject)s_neoSystemFixture.logReader.GetApplicationLog(tx.Hash);
+        JObject execution = (JObject)((JArray)txJson["executions"])[0];
+        Assert.AreEqual(nameof(VMState.HALT), execution["vmstate"]);
+        // Failing to serialize a stack item is not an execution failure.
+        Assert.IsNull(execution["exception"]);
+
+        JArray stack = (JArray)execution["stack"];
+        Assert.HasCount(1, stack);
+        Assert.StartsWith("error: ", stack[0].AsString());
+        StringAssert.Contains(stack[0].AsString(), "nesting");
+    }
 }
