@@ -698,8 +698,8 @@ partial class UT_RpcServer
             var size = (int)resp["size"]!.AsNumber();
             var feePerByte = NativeContract.Policy.GetFeePerByte(snapshot);
             Assert.AreEqual(20L, feePerByte);
-            Assert.AreEqual(1L, NativeContract.Policy.GetExecFeeFactor(_neoSystem.Settings, snapshot,
-                NativeContract.Ledger.CurrentIndex(snapshot) + 1));
+            Assert.AreEqual(1L, (long)(NativeContract.Policy.GetExecFeeFactorWithDecimals(_neoSystem.Settings, snapshot,
+                NativeContract.Ledger.CurrentIndex(snapshot) + 1) / ApplicationEngine.FeeFactor));
 
             var legacyFloor = size * feePerByte + 100_000;
             Assert.IsGreaterThan(netfee, legacyFloor,

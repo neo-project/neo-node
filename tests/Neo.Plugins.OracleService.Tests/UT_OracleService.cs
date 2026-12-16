@@ -14,6 +14,7 @@ using Neo.Extensions;
 using Neo.Network.P2P.Payloads;
 using Neo.Plugins.OracleService.Protocols;
 using Neo.Plugins.RpcServer;
+using Neo.SmartContract;
 using Neo.SmartContract.Native;
 using Neo.Wallets;
 using System.Collections.Concurrent;
@@ -179,8 +180,8 @@ public class UT_OracleService
     {
         var snapshotCache = TestBlockchain.GetTestSnapshotCache();
         var index = NativeContract.Ledger.CurrentIndex(snapshotCache);
-        var executionFactor = NativeContract.Policy.GetExecFeeFactor(TestUtils.settings, snapshotCache, index);
-        Assert.AreEqual(30, executionFactor);
+        var executionFactor = NativeContract.Policy.GetExecFeeFactorWithDecimals(TestUtils.settings, snapshotCache, index);
+        Assert.AreEqual(30L, (long)(executionFactor / ApplicationEngine.FeeFactor));
 
         var feePerByte = NativeContract.Policy.GetFeePerByte(snapshotCache);
         Assert.AreEqual(1000, feePerByte);
