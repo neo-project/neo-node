@@ -128,7 +128,11 @@ partial class ConsensusService
         context.Transactions = new Dictionary<UInt256, Transaction>();
         context.VerificationContext = new TransactionVerificationContext();
         ReconcilePreProposalPayloads(payload);
+        ProcessPrepareRequestTransactions();
+    }
 
+    private void ProcessPrepareRequestTransactions()
+    {
         if (context.TransactionHashes.Length == 0)
         {
             // There are no tx so we should act like if all the transactions were filled
@@ -178,6 +182,106 @@ partial class ConsensusService
             UInt256[] hashes = context.TransactionHashes.Where(i => !context.Transactions.ContainsKey(i)).ToArray();
             taskManager.Tell(new TaskManager.RestartTasks(InvPayload.Create(InventoryType.TX, hashes)));
         }
+    }
+
+    private bool TrySwitchToQuorumPrepareRequestFromRecovery(RecoveryMessage message, out int validResponses, out int totalResponses)
+    {
+        validResponses = 0;
+        totalResponses = 0;
+
+        if (context.CommitSent || context.ViewChanging || context.IsPrimary)
+            return false;
+
+        ExtensiblePayload currentPrimaryPayload = context.PreparationPayloads[context.Block.PrimaryIndex];
+        if (currentPrimaryPayload is null)
+            return false;
+
+        ExtensiblePayload candidatePayload = message.GetPrepareRequestPayload(context);
+        if (candidatePayload is null || candidatePayload.Hash.Equals(currentPrimaryPayload.Hash))
+            return false;
+
+        PrepareRequest candidateRequest = context.GetMessage<PrepareRequest>(candidatePayload);
+        if (candidateRequest is null || !candidateRequest.Verify(neoSystem.Settings))
+            return false;
+        if (candidateRequest.BlockIndex != context.Block.Index
+            || candidateRequest.ViewNumber != context.ViewNumber
+            || candidateRequest.ValidatorIndex != context.Block.PrimaryIndex)
+            return false;
+        if (candidatePayload.Sender != context.GetSender(candidateRequest.ValidatorIndex))
+            return false;
+
+        if (candidateRequest.Version != context.Block.Version
+            || candidateRequest.PrevHash != context.Block.PrevHash
+            || candidateRequest.TransactionHashes.Length > neoSystem.Settings.MaxTransactionsPerBlock
+            || candidateRequest.Timestamp <= context.PrevHeader.Timestamp
+            || candidateRequest.Timestamp > TimeProvider.Current.UtcNow.AddMilliseconds(8 * context.TimePerBlock.TotalMilliseconds).ToTimestampMS()
+            || candidateRequest.TransactionHashes.Any(p => NativeContract.Ledger.ContainsTransaction(context.Snapshot, p)))
+            return false;
+
+        if (!ReverifyPayload(candidatePayload))
+            return false;
+
+        ExtensiblePayload[] candidateResponsePayloads = message.GetPrepareResponsePayloads(context, candidatePayload.Hash);
+        totalResponses = candidateResponsePayloads.Length;
+        if (candidateResponsePayloads.Length + 1 < context.M)
+            return false;
+
+        var verifiedPreparations = new ExtensiblePayload[context.Validators.Length];
+        verifiedPreparations[context.Block.PrimaryIndex] = candidatePayload;
+        int verifiedCount = 1;
+
+        foreach (ExtensiblePayload responsePayload in candidateResponsePayloads)
+        {
+            if (context.GetMessage(responsePayload) is not PrepareResponse response) continue;
+            if (!response.Verify(neoSystem.Settings)) continue;
+            if (response.BlockIndex != context.Block.Index
+                || response.ViewNumber != context.ViewNumber
+                || response.ValidatorIndex == context.Block.PrimaryIndex
+                || response.ValidatorIndex >= context.Validators.Length)
+                continue;
+            if (!response.PreparationHash.Equals(candidatePayload.Hash)) continue;
+            if (responsePayload.Sender != context.GetSender(response.ValidatorIndex)) continue;
+            if (verifiedPreparations[response.ValidatorIndex] != null) continue;
+            if (!ReverifyPayload(responsePayload)) continue;
+
+            verifiedPreparations[response.ValidatorIndex] = responsePayload;
+            verifiedCount++;
+            validResponses++;
+        }
+
+        if (verifiedCount < context.M)
+            return false;
+
+        DBFTPlugin.PluginLogger?.Warning("Switching conflicting PrepareRequest from recovery quorum: height={BlockIndex} view={ViewNumber} oldHash={OldHash} newHash={NewHash} preparations={VerifiedCount}",
+            context.Block.Index, context.ViewNumber, currentPrimaryPayload.Hash, candidatePayload.Hash, verifiedCount);
+
+        for (int i = 0; i < verifiedPreparations.Length; i++)
+        {
+            if (verifiedPreparations[i] != null)
+                context.LastSeenMessage[context.Validators[i]] = context.Block.Index;
+        }
+
+        if (context.ResponseSent)
+            prepareResponseSentRound = (context.Block.Index, context.ViewNumber);
+
+        context.Block.Header.MerkleRoot = null;
+        context.Block.Header.Timestamp = candidateRequest.Timestamp;
+        context.Block.Header.Nonce = candidateRequest.Nonce;
+        context.TransactionHashes = candidateRequest.TransactionHashes;
+        context.Transactions = new Dictionary<UInt256, Transaction>();
+        context.VerificationContext = new TransactionVerificationContext();
+        context.PreparationPayloads = verifiedPreparations;
+
+        byte[] hashData = context.EnsureHeader().GetSignData(neoSystem.Settings.Network);
+        for (int i = 0; i < context.CommitPayloads.Length; i++)
+        {
+            if (context.GetMessage(context.CommitPayloads[i])?.ViewNumber != context.ViewNumber) continue;
+            if (!Crypto.VerifySignature(hashData, context.GetMessage<Commit>(context.CommitPayloads[i]).Signature.Span, context.Validators[i]))
+                context.CommitPayloads[i] = null;
+        }
+
+        ProcessPrepareRequestTransactions();
+        return true;
     }
 
     private void ReconcilePreProposalPayloads(ExtensiblePayload prepareRequest)
@@ -310,19 +414,30 @@ partial class ConsensusService
             }
             if (message.ViewNumber == context.ViewNumber && !context.NotAcceptingPayloadsDueToViewChanging && !context.CommitSent)
             {
-                if (!context.RequestSentOrReceived)
+                if (context.RequestSentOrReceived
+                    && TrySwitchToQuorumPrepareRequestFromRecovery(message, out int switchValidResponses, out int switchTotalResponses))
                 {
-                    ExtensiblePayload prepareRequestPayload = message.GetPrepareRequestPayload(context);
-                    if (prepareRequestPayload != null)
-                    {
-                        totalPrepReq = 1;
-                        if (ReverifyAndProcessPayload(prepareRequestPayload)) validPrepReq++;
-                    }
+                    totalPrepReq = 1;
+                    validPrepReq = 1;
+                    totalPrepResponses = switchTotalResponses;
+                    validPrepResponses = switchValidResponses;
                 }
-                ExtensiblePayload[] prepareResponsePayloads = message.GetPrepareResponsePayloads(context);
-                totalPrepResponses = prepareResponsePayloads.Length;
-                foreach (ExtensiblePayload prepareResponsePayload in prepareResponsePayloads)
-                    if (ReverifyAndProcessPayload(prepareResponsePayload)) validPrepResponses++;
+                else
+                {
+                    if (!context.RequestSentOrReceived)
+                    {
+                        ExtensiblePayload prepareRequestPayload = message.GetPrepareRequestPayload(context);
+                        if (prepareRequestPayload != null)
+                        {
+                            totalPrepReq = 1;
+                            if (ReverifyAndProcessPayload(prepareRequestPayload)) validPrepReq++;
+                        }
+                    }
+                    ExtensiblePayload[] prepareResponsePayloads = message.GetPrepareResponsePayloads(context);
+                    totalPrepResponses = prepareResponsePayloads.Length;
+                    foreach (ExtensiblePayload prepareResponsePayload in prepareResponsePayloads)
+                        if (ReverifyAndProcessPayload(prepareResponsePayload)) validPrepResponses++;
+                }
             }
             if (message.ViewNumber <= context.ViewNumber)
             {

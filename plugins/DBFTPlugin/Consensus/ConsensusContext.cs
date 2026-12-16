@@ -22,6 +22,7 @@ using Neo.Sign;
 using Neo.SmartContract;
 using Neo.SmartContract.Native;
 using Neo.VM;
+using System.Buffers.Binary;
 
 namespace Neo.Plugins.DBFTPlugin.Consensus;
 
@@ -40,6 +41,8 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     /// Key for saving consensus state.
     /// </summary>
     private static readonly byte[] ConsensusStateKey = { 0xf4 };
+    // Block index followed by one bit per view, so a restart cannot forget earlier views at this height.
+    private static readonly byte[] PrepareResponseSentRoundKey = { 0xf5 };
 
     public Block Block;
     public byte ViewNumber;
@@ -301,6 +304,30 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     public void Save()
     {
         store?.PutSync(ConsensusStateKey, this.ToArray());
+    }
+
+    public bool HasSentPrepareResponse(uint blockIndex, byte viewNumber)
+    {
+        if (store is null || !store.TryGet(PrepareResponseSentRoundKey, out var data) || data.Length != 36)
+            return false;
+
+        return BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(0, 4)) == blockIndex
+            && (data[4 + viewNumber / 8] & (1 << (viewNumber % 8))) != 0;
+    }
+
+    public void SavePrepareResponseSentRound(uint blockIndex, byte viewNumber)
+    {
+        if (store is null) return;
+
+        if (!store.TryGet(PrepareResponseSentRoundKey, out var data)
+            || data.Length != 36
+            || BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(0, 4)) != blockIndex)
+        {
+            data = new byte[36];
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(0, 4), blockIndex);
+        }
+        data[4 + viewNumber / 8] |= (byte)(1 << (viewNumber % 8));
+        store.PutSync(PrepareResponseSentRoundKey, data);
     }
 
     public void Deserialize(ref MemoryReader reader)
