@@ -127,7 +127,9 @@ partial class ConsensusService
 
         context.Transactions = new Dictionary<UInt256, Transaction>();
         context.VerificationContext = new TransactionVerificationContext();
-        ReconcilePreProposalPayloads(payload);
+        context.ReconcilePreResponsePayload(payload);
+        context.PreparationPayloads[context.Block.PrimaryIndex] = payload;
+        context.ReconcilePreCommitPayload();
 
         if (context.TransactionHashes.Length == 0)
         {
@@ -177,25 +179,6 @@ partial class ConsensusService
         {
             UInt256[] hashes = context.TransactionHashes.Where(i => !context.Transactions.ContainsKey(i)).ToArray();
             taskManager.Tell(new TaskManager.RestartTasks(InvPayload.Create(InventoryType.TX, hashes)));
-        }
-    }
-
-    private void ReconcilePreProposalPayloads(ExtensiblePayload prepareRequest)
-    {
-        for (int i = 0; i < context.PreparationPayloads.Length; i++)
-        {
-            if (i == context.Block.PrimaryIndex || context.PreparationPayloads[i] == null) continue;
-            if (!context.GetMessage<PrepareResponse>(context.PreparationPayloads[i]).PreparationHash.Equals(prepareRequest.Hash))
-                context.PreparationPayloads[i] = null;
-        }
-
-        context.PreparationPayloads[context.Block.PrimaryIndex] = prepareRequest;
-        byte[] hashData = context.EnsureHeader().GetSignData(neoSystem.Settings.Network);
-        for (int i = 0; i < context.CommitPayloads.Length; i++)
-        {
-            if (context.GetMessage(context.CommitPayloads[i])?.ViewNumber != context.ViewNumber) continue;
-            if (!Crypto.VerifySignature(hashData, context.GetMessage<Commit>(context.CommitPayloads[i]).Signature.Span, context.Validators[i]))
-                context.CommitPayloads[i] = null;
         }
     }
 

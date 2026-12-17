@@ -15,6 +15,7 @@ using Neo.Extensions;
 using Neo.IO;
 using Neo.IO.Caching;
 using Neo.Ledger;
+using Neo.Network.P2P;
 using Neo.Network.P2P.Payloads;
 using Neo.Persistence;
 using Neo.Plugins.DBFTPlugin.Messages;
@@ -187,6 +188,34 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         if (TransactionHashes == null) return null;
         Block.Header.MerkleRoot ??= MerkleTree.ComputeRoot(TransactionHashes);
         return Block;
+    }
+
+    /// <summary>
+    /// Discards PrepareResponses received before the PrepareRequest that do not reference it.
+    /// </summary>
+    public void ReconcilePreResponsePayload(ExtensiblePayload prepareRequest)
+    {
+        for (int i = 0; i < PreparationPayloads.Length; i++)
+        {
+            if (i == Block.PrimaryIndex || PreparationPayloads[i] == null) continue;
+            if (!GetMessage<PrepareResponse>(PreparationPayloads[i]).PreparationHash.Equals(prepareRequest.Hash))
+                PreparationPayloads[i] = null;
+        }
+    }
+
+    /// <summary>
+    /// Discards current-view Commits received before the header was known whose signature does not match it.
+    /// Requires the header to be defined (<see cref="EnsureHeader"/> not null).
+    /// </summary>
+    public void ReconcilePreCommitPayload()
+    {
+        byte[] hashData = EnsureHeader().GetSignData(neoSystem.Settings.Network);
+        for (int i = 0; i < CommitPayloads.Length; i++)
+        {
+            if (GetMessage(CommitPayloads[i])?.ViewNumber != ViewNumber) continue;
+            if (!Crypto.VerifySignature(hashData, GetMessage<Commit>(CommitPayloads[i]).Signature.Span, Validators[i]))
+                CommitPayloads[i] = null;
+        }
     }
 
     public bool Load()
