@@ -76,11 +76,11 @@ abstract class TrackerBase : IDisposable
         return transferPairs;
     }
 
-    public IEnumerable<(TKey key, TValue val)> QueryTransfersDescending<TKey, TValue>(byte dbPrefix, UInt160 userScriptHash, ulong startTime, ulong endTime)
-            where TKey : ISerializable, new()
+    public IEnumerable<(TKey key, TValue val)> QueryTransfersDescending<TKey, TValue>(byte dbPrefix, UInt160 userScriptHash, ulong startTime, ulong endTime, uint maxResults)
+            where TKey : TokenTransferKey, new()
             where TValue : class, ISerializable, new()
     {
-        if (startTime > endTime) yield break;
+        if (startTime > endTime || maxResults == 0) yield break;
 
         var endKey = new byte[1 + UInt160.Length + sizeof(ulong)];
         endKey[0] = dbPrefix;
@@ -98,12 +98,27 @@ abstract class TrackerBase : IDisposable
         upperBound[index]++;
         System.Array.Resize(ref upperBound, index + 1);
 
+        // Backward seeking reverses keys within a timestamp. Buffer only that timestamp to restore their original order.
+        var sameTimestamp = new List<(TKey key, TValue val)>();
+        uint count = 0;
         foreach (var (key, value) in _db.Find(upperBound, SeekDirection.Backward))
         {
             if (key.AsSpan().SequenceCompareTo(upperBound) >= 0) continue;
             if (key.AsSpan().SequenceCompareTo(startKey) < 0) break;
-            yield return (key.AsSerializable<TKey>(1), value.AsSerializable<TValue>());
+
+            var transfer = (key: key.AsSerializable<TKey>(1), val: value.AsSerializable<TValue>());
+            if (sameTimestamp.Count > 0 && transfer.key.TimestampMS != sameTimestamp[0].key.TimestampMS)
+            {
+                for (var i = sameTimestamp.Count - 1; i >= 0; i--)
+                    yield return sameTimestamp[i];
+                sameTimestamp.Clear();
+            }
+            sameTimestamp.Add(transfer);
+            if (++count == maxResults) break;
         }
+
+        for (var i = sameTimestamp.Count - 1; i >= 0; i--)
+            yield return sameTimestamp[i];
     }
 
     protected static byte[] Key(byte prefix, ISerializable key)
