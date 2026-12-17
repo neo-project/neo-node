@@ -7,7 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="rocksdb" Version="11.8.1.4423" />
+    <PackageReference Include="rocksdb" Version="11.14.0.8969" />
   </ItemGroup>
 
   <ItemGroup>

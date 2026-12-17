@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <PackageReference Include="Akka.TestKit" Version="1.5.74" />
+    <PackageReference Include="Akka.TestKit" Version="1.5.76" />
   </ItemGroup>
 
   <ItemGroup>
