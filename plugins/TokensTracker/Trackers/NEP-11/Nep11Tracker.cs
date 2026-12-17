@@ -325,6 +325,10 @@ class Nep11Tracker : TrackerBase
                 }
             }
         }
+        else
+        {
+            throw new RpcException(RpcError.ExecutionFailed);
+        }
         return json;
     }
 

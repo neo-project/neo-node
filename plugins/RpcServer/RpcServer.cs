@@ -127,16 +127,17 @@ public partial class RpcServer : IDisposable
     /// </summary>
     /// <param name="ex">The exception to unwrap</param>
     /// <returns>The unwrapped exception</returns>
-    private static Exception UnwrapException(Exception ex)
+    internal static Exception UnwrapException(Exception ex)
     {
-        if (ex is TargetInvocationException targetEx && targetEx.InnerException != null)
-            return targetEx.InnerException;
-
-        // Also handle AggregateException with a single inner exception
-        if (ex is AggregateException aggEx && aggEx.InnerExceptions.Count == 1)
-            return aggEx.InnerExceptions[0];
-
-        return ex;
+        while (true)
+        {
+            if (ex is TargetInvocationException { InnerException: { } innerException })
+                ex = innerException;
+            else if (ex is AggregateException { InnerExceptions.Count: 1 } aggEx)
+                ex = aggEx.InnerExceptions[0];
+            else
+                return ex;
+        }
     }
 
     public void Dispose()
@@ -355,13 +356,20 @@ public partial class RpcServer : IDisposable
         }
         catch (Exception ex) when (ex is not RpcException)
         {
-            // Unwrap the exception to get the original error code
             var unwrapped = UnwrapException(ex);
+            var error = unwrapped switch
+            {
+                RpcException rpcException => rpcException.GetError(),
+                ArgumentException or FormatException or IndexOutOfRangeException or EndOfStreamException
+                    => RpcError.InvalidParams.WithData(unwrapped.Message),
+                _ => RpcError.InternalServerError.WithData(unwrapped.Message)
+            };
 #if DEBUG
             return CreateErrorResponse(request["id"],
-                RpcErrorFactory.NewCustomError(unwrapped.HResult, unwrapped.Message, unwrapped.StackTrace ?? string.Empty));
+                RpcErrorFactory.NewCustomError(error.Code, error.Message,
+                    $"{error.Data}\n{unwrapped.StackTrace}"));
 #else
-            return CreateErrorResponse(request["id"], RpcErrorFactory.NewCustomError(unwrapped.HResult, unwrapped.Message));
+            return CreateErrorResponse(request["id"], error);
 #endif
         }
         catch (RpcException ex)

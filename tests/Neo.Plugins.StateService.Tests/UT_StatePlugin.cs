@@ -103,6 +103,41 @@ public class UT_StatePlugin
     }
 
     [TestMethod]
+    public void TestVerifyProof_WithTruncatedProof_UsesInvalidParams()
+    {
+        var exception = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.VerifyProof(UInt256.Zero, "AA=="));
+        Assert.AreEqual(RpcError.InvalidParams.Code, exception.HResult);
+    }
+
+    [TestMethod]
+    public void TestUnknownRoot_UsesUnknownContract()
+    {
+        var scriptHash = UInt160.Parse(ScriptHashHex);
+        var getState = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.GetState(UInt256.Zero, scriptHash, [0x01]));
+        var getProof = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.GetProof(UInt256.Zero, scriptHash, "AQ=="));
+        Assert.AreEqual(RpcError.UnknownContract.Code, getState.HResult);
+        Assert.AreEqual(RpcError.UnknownContract.Code, getProof.HResult);
+    }
+
+    [TestMethod]
+    public void TestMissingStorageKey_UsesInvalidParams()
+    {
+        var scriptHash = UInt160.Parse(ScriptHashHex);
+        var rootHash = SetupMockContractAndStorage(scriptHash);
+        var exception = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.GetState(rootHash, scriptHash, [0xff]));
+        Assert.AreEqual(RpcError.InvalidParams.Code, exception.HResult);
+    }
+
+    [TestMethod]
+    public void TestFindStates_StartKeyOutsidePrefix_UsesInvalidParams()
+    {
+        var scriptHash = UInt160.Parse(ScriptHashHex);
+        var rootHash = SetupMockContractAndStorage(scriptHash);
+        var exception = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.FindStates(rootHash, scriptHash, [0x01], [0x02]));
+        Assert.AreEqual(RpcError.InvalidParams.Code, exception.HResult);
+    }
+
+    [TestMethod]
     public void TestGetStateRoot_WithMockData_ShouldReturnStateRoot()
     {
         SetupMockStateRoot(1, UInt256.Parse(RootHashHex));
