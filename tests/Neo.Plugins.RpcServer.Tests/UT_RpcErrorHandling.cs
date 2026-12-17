@@ -334,6 +334,25 @@ public class UT_RpcErrorHandling
     }
 
     [TestMethod]
+    public void TestUnwrapExceptionWithNestedWrappers()
+    {
+        var original = new RpcException(RpcError.InvalidRequest);
+        var wrapped = new TargetInvocationException(
+            new AggregateException(
+                new TargetInvocationException(
+                    new AggregateException(original))));
+
+        var unwrapMethod = typeof(RpcServer).GetMethod("UnwrapException",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.IsNotNull(unwrapMethod);
+
+        Assert.AreSame(original, unwrapMethod.Invoke(null, [wrapped]));
+
+        var multiple = new AggregateException(original, new InvalidOperationException());
+        Assert.AreSame(multiple, unwrapMethod.Invoke(null, [new TargetInvocationException(multiple)]));
+    }
+
+    [TestMethod]
     public async Task TestDynamicInvokeExceptionUnwrapping()
     {
         // Create a valid transaction
