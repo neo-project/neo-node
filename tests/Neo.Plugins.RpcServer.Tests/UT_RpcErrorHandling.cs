@@ -242,15 +242,9 @@ public class UT_RpcErrorHandling
             Assert.AreEqual(RpcError.AlreadyExists.Code, error.Code);
             Assert.AreEqual(RpcError.AlreadyExists.Message, error.Message);
 
-            // Test the UnwrapException method via reflection
-            var unwrapMethod = typeof(RpcServer).GetMethod("UnwrapException",
-                BindingFlags.NonPublic | BindingFlags.Static);
-            Assert.IsNotNull(unwrapMethod, "UnwrapException method should exist");
-
-            // Invoke the UnwrapException method
-            var unwrappedException = unwrapMethod.Invoke(null, [ex]);
+            var unwrappedException = RpcServer.UnwrapException(ex);
             Assert.IsInstanceOfType<RpcException>(unwrappedException);
-            Assert.AreEqual(RpcError.AlreadyExists.Code, ((Exception)unwrappedException).HResult);
+            Assert.AreEqual(RpcError.AlreadyExists.Code, unwrappedException.HResult);
         }
     }
 
@@ -263,11 +257,6 @@ public class UT_RpcErrorHandling
             // Throw an RpcException with a specific error code
             throw new RpcException(RpcError.InvalidRequest);
         };
-
-        // Get the UnwrapException method via reflection
-        var unwrapMethod = typeof(RpcServer).GetMethod("UnwrapException",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.IsNotNull(unwrapMethod, "UnwrapException method should exist");
 
         try
         {
@@ -287,12 +276,11 @@ public class UT_RpcErrorHandling
             Assert.AreEqual(RpcError.InvalidRequest.Code, error.Code);
             Assert.AreEqual(RpcError.InvalidRequest.Message, error.Message);
 
-            // Invoke the UnwrapException method
-            var unwrappedException = unwrapMethod.Invoke(null, [ex]);
+            var unwrappedException = RpcServer.UnwrapException(ex);
 
             // Verify that the unwrapped exception is the original RpcException
             Assert.IsInstanceOfType<RpcException>(unwrappedException);
-            Assert.AreEqual(RpcError.InvalidRequest.Code, ((Exception)unwrappedException).HResult);
+            Assert.AreEqual(RpcError.InvalidRequest.Code, unwrappedException.HResult);
 
             // Verify it's the same instance as the inner exception
             Assert.AreSame(ex.InnerException, unwrappedException);
@@ -308,17 +296,11 @@ public class UT_RpcErrorHandling
         // Create an AggregateException that wraps the RpcException
         var aggregateException = new AggregateException("Aggregate exception for testing", innerException);
 
-        // Get the UnwrapException method via reflection
-        var unwrapMethod = typeof(RpcServer).GetMethod("UnwrapException",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.IsNotNull(unwrapMethod, "UnwrapException method should exist");
-
-        // Invoke the UnwrapException method
-        var unwrappedException = unwrapMethod.Invoke(null, [aggregateException]);
+        var unwrappedException = RpcServer.UnwrapException(aggregateException);
 
         // Verify that the unwrapped exception is the original RpcException
         Assert.IsInstanceOfType<RpcException>(unwrappedException);
-        Assert.AreEqual(RpcError.InvalidRequest.Code, ((Exception)unwrappedException).HResult);
+        Assert.AreEqual(RpcError.InvalidRequest.Code, unwrappedException.HResult);
 
         // Verify it's the same instance as the inner exception
         Assert.AreSame(innerException, unwrappedException);
@@ -329,7 +311,7 @@ public class UT_RpcErrorHandling
             new ArgumentException("Test argument exception"));
 
         // With multiple inner exceptions, the AggregateException should not be unwrapped
-        var multiUnwrapped = unwrapMethod.Invoke(null, [multiException]);
+        var multiUnwrapped = RpcServer.UnwrapException(multiException);
         Assert.AreSame(multiException, multiUnwrapped);
     }
 
@@ -342,14 +324,10 @@ public class UT_RpcErrorHandling
                 new TargetInvocationException(
                     new AggregateException(original))));
 
-        var unwrapMethod = typeof(RpcServer).GetMethod("UnwrapException",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.IsNotNull(unwrapMethod);
-
-        Assert.AreSame(original, unwrapMethod.Invoke(null, [wrapped]));
+        Assert.AreSame(original, RpcServer.UnwrapException(wrapped));
 
         var multiple = new AggregateException(original, new InvalidOperationException());
-        Assert.AreSame(multiple, unwrapMethod.Invoke(null, [new TargetInvocationException(multiple)]));
+        Assert.AreSame(multiple, RpcServer.UnwrapException(new TargetInvocationException(multiple)));
     }
 
     [TestMethod]

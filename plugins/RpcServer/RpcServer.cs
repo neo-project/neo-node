@@ -127,7 +127,7 @@ public partial class RpcServer : IDisposable
     /// </summary>
     /// <param name="ex">The exception to unwrap</param>
     /// <returns>The unwrapped exception</returns>
-    private static Exception UnwrapException(Exception ex)
+    internal static Exception UnwrapException(Exception ex)
     {
         while (true)
         {
