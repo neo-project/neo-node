@@ -129,14 +129,15 @@ public partial class RpcServer : IDisposable
     /// <returns>The unwrapped exception</returns>
     private static Exception UnwrapException(Exception ex)
     {
-        if (ex is TargetInvocationException targetEx && targetEx.InnerException != null)
-            return targetEx.InnerException;
-
-        // Also handle AggregateException with a single inner exception
-        if (ex is AggregateException aggEx && aggEx.InnerExceptions.Count == 1)
-            return aggEx.InnerExceptions[0];
-
-        return ex;
+        while (true)
+        {
+            if (ex is TargetInvocationException { InnerException: { } innerException })
+                ex = innerException;
+            else if (ex is AggregateException { InnerExceptions.Count: 1 } aggEx)
+                ex = aggEx.InnerExceptions[0];
+            else
+                return ex;
+        }
     }
 
     public void Dispose()

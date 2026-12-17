@@ -68,6 +68,21 @@ public class UT_RpcErrorHandling
         Assert.AreEqual(RpcError.InternalServerError.Code, response!["error"]!["code"]!.AsNumber());
     }
 
+    [TestMethod]
+    public async Task BlockingHandlerPreservesRpcExceptionCode()
+    {
+        _rpcServer.RegisterMethods(new FaultingHandler());
+        var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "blockingrpcfailure",
+            ["params"] = new JArray()
+        });
+
+        Assert.AreEqual(RpcError.InvalidRequest.Code, response!["error"]!["code"]!.AsNumber());
+    }
+
     private sealed class FaultingHandler
     {
         [RpcMethod]
@@ -75,6 +90,9 @@ public class UT_RpcErrorHandling
 
         [RpcMethod]
         public JToken FormatFailure() => throw new FormatException("Invalid token ID");
+
+        [RpcMethod]
+        public JToken BlockingRpcFailure() => Task.FromException<JToken>(new RpcException(RpcError.InvalidRequest)).Result;
     }
 
     [TestInitialize]
