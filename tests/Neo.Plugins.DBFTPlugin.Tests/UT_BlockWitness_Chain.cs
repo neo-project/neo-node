@@ -63,7 +63,6 @@ public class UT_BlockWitness_Chain : TestKit
     [TestMethod]
     public void Chain_LeavesTheScriptOutFromTheActivationHeight()
     {
-        HeaderVersion1.Require();
         KeyPair validator = new(SHA256.HashData([(byte)77]));
         ProtocolSettings protocol = MockProtocolSettings.Default with
         {
