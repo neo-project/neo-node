@@ -290,21 +290,24 @@ public class UT_BlockWitness : TestKit
             consensus = probe.Block.NextConsensus;
         }
 
-        // Two blocks the consensus did not produce: the first one names another set of consensus nodes
-        // than the second one, which names the ones of the state.
+        // Two blocks the consensus did not produce: the first one carries the script of another set of
+        // consensus nodes and names it, the second one names the ones of the state and carries no script.
         Header genesis;
         using (var snapshot = neoSystem.GetSnapshotCache())
         {
             genesis = NativeContract.Ledger.GetHeader(snapshot, 0u);
         }
-        UInt160 other = Contract.CreateSignatureRedeemScript(s_keys[0].PublicKey).ToScriptHash();
-        Block first = CraftBlock(1, genesis.Hash, genesis.Timestamp + 1, other, version: 1);
+        byte[] otherScript = Contract.CreateSignatureRedeemScript(s_keys[0].PublicKey);
+        UInt160 other = otherScript.ToScriptHash();
+        Block first = WithVerificationScript(CraftBlock(1, genesis.Hash, genesis.Timestamp + 1, other, version: 1), otherScript);
         Block second = CraftBlock(2, first.Hash, first.Timestamp + 1, consensus, version: 1);
         Persist(first, second);
 
         using ConsensusContext context = CreateContext();
         Assert.AreEqual(3u, context.Block.Index);
         Assert.AreEqual(1u, context.Block.Header.Version);
+        // The headers of the chain carry the script of the first one, which is not the one this block needs.
+        Assert.AreEqual(first.Hash, NativeContract.Ledger.GetLastHeaderWithScript(context.Snapshot)?.Hash);
 
         Block block = context.CreateBlock();
 

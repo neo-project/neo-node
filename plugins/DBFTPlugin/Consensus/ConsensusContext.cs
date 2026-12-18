@@ -157,18 +157,18 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
 
     /// <summary>
     /// Reads from the ledger whether the witness of the block being produced has to carry its verification
-    /// script, the way <see cref="_carriesVerificationScript"/> describes it. Called once per height, by
+    /// script, the way <see cref="_carriesVerificationScript"/> describes it: the script can be left out
+    /// when the last header that carries one carries the script this block needs. Called once per height, by
     /// <see cref="Reset(byte)"/>, so that the size estimate and the block creation do not read the ledger
-    /// and deserialize the two headers before the block over and over.
+    /// and deserialize headers over and over.
     /// </summary>
     private bool ReadCarriesVerificationScript()
     {
         if (Block.Header.Version == 0) return true;
-        TrimmedBlock prev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, Block.Header.PrevHash);
-        if (prev is null) return true;
-        if (prev.Header.Version == 0) return true;
-        TrimmedBlock prevPrev = NativeContract.Ledger.GetTrimmedBlock(Snapshot, prev.Header.PrevHash);
-        return prevPrev is null || prev.Header.NextConsensus != prevPrev.Header.NextConsensus;
+        Header prev = NativeContract.Ledger.GetHeader(Snapshot, Block.Header.PrevHash);
+        if (prev is null || prev.Version == 0) return true;
+        var lastWithScript = NativeContract.Ledger.GetLastHeaderWithScript(Snapshot);
+        return lastWithScript is null || lastWithScript.Witness.VerificationScript.Span.ToScriptHash() != prev.NextConsensus;
     }
 
     public Block CreateBlock()
