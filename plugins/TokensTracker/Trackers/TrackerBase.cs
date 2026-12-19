@@ -99,26 +99,53 @@ abstract class TrackerBase : IDisposable
         System.Array.Resize(ref upperBound, index + 1);
 
         // Backward seeking reverses keys within a timestamp. Buffer only that timestamp to restore their original order.
-        var sameTimestamp = new List<(TKey key, TValue val)>();
-        uint count = 0;
+        var sameTimestamp = new List<(TKey key, byte[] value)>();
+        PriorityQueue<(TKey key, byte[] value), (uint notificationIndex, long order)>? latest = null;
+        ulong? timestamp = null;
+        long order = 0;
         foreach (var (key, value) in _db.Find(upperBound, SeekDirection.Backward))
         {
             if (key.AsSpan().SequenceCompareTo(upperBound) >= 0) continue;
             if (key.AsSpan().SequenceCompareTo(startKey) < 0) break;
 
-            var transfer = (key: key.AsSerializable<TKey>(1), val: value.AsSerializable<TValue>());
-            if (sameTimestamp.Count > 0 && transfer.key.TimestampMS != sameTimestamp[0].key.TimestampMS)
+            var transferKey = key.AsSerializable<TKey>(1);
+            if (timestamp != transferKey.TimestampMS)
             {
+                if (latest is not null || (uint)sameTimestamp.Count == maxResults) break;
                 for (var i = sameTimestamp.Count - 1; i >= 0; i--)
-                    yield return sameTimestamp[i];
+                    yield return (sameTimestamp[i].key, sameTimestamp[i].value.AsSerializable<TValue>());
+                maxResults -= (uint)sameTimestamp.Count;
+                sameTimestamp.Clear();
+                timestamp = transferKey.TimestampMS;
+            }
+
+            // Only a partially included timestamp requires selection by notification index.
+            // Keep at most the remaining number of results, with the original seek order as the tie-breaker.
+            if (latest is null)
+            {
+                if ((uint)sameTimestamp.Count < maxResults)
+                {
+                    sameTimestamp.Add((transferKey, value));
+                    continue;
+                }
+
+                latest = new(sameTimestamp.Select((transfer, i) => (transfer, (transfer.key.BlockXferNotificationIndex, -(long)i))));
+                order = -sameTimestamp.Count;
                 sameTimestamp.Clear();
             }
-            sameTimestamp.Add(transfer);
-            if (++count == maxResults) break;
+            latest.EnqueueDequeue((transferKey, value), (transferKey.BlockXferNotificationIndex, order--));
         }
 
-        for (var i = sameTimestamp.Count - 1; i >= 0; i--)
-            yield return sameTimestamp[i];
+        if (latest is not null)
+        {
+            foreach (var (transfer, _) in latest.UnorderedItems.OrderBy(t => t.Priority.order))
+                yield return (transfer.key, transfer.value.AsSerializable<TValue>());
+        }
+        else
+        {
+            for (var i = sameTimestamp.Count - 1; i >= 0; i--)
+                yield return (sameTimestamp[i].key, sameTimestamp[i].value.AsSerializable<TValue>());
+        }
     }
 
     protected static byte[] Key(byte prefix, ISerializable key)
