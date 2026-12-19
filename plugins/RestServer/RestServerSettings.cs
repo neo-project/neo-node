@@ -137,8 +137,9 @@ public class RestServerSettings
 
     public static RestServerSettings Current { get; private set; } = Default;
 
-    public static void Load(IConfigurationSection section) =>
-        Current = new()
+    public static void Load(IConfigurationSection section)
+    {
+        var settings = new RestServerSettings()
         {
             BindAddress = IPAddress.Parse(section.GetValue(nameof(BindAddress), Default.BindAddress.ToString())),
             Port = section.GetValue(nameof(Port), Default.Port),
@@ -168,6 +169,15 @@ public class RestServerSettings
             RateLimitQueueLimit = section.GetValue(nameof(RateLimitQueueLimit), Default.RateLimitQueueLimit),
             JsonSerializerSettings = Default.JsonSerializerSettings,
         };
+
+        if (settings.EnableBasicAuthentication &&
+            (string.IsNullOrWhiteSpace(settings.RestUser) || string.IsNullOrWhiteSpace(settings.RestPass)))
+        {
+            throw new InvalidOperationException("Basic authentication requires a non-empty username and password.");
+        }
+
+        Current = settings;
+    }
 
     #endregion
 }
