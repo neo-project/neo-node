@@ -53,6 +53,8 @@ class Nep17Tracker : TrackerBase
         {
             // Executions that fault won't modify storage, so we can skip them.
             if (appExecuted.VMState.HasFlag(VMState.FAULT)) continue;
+            // System executions have no transaction; use the block hash for their transfers.
+            var transferHash = appExecuted.Transaction?.Hash ?? block.Hash;
             foreach (var notifyEventArgs in appExecuted.Notifications)
             {
                 if (notifyEventArgs.EventName != "Transfer" || notifyEventArgs?.State is not Array stateItems || stateItems.Count == 0)
@@ -62,7 +64,7 @@ class Nep17Tracker : TrackerBase
                 {
                     try
                     {
-                        HandleNotificationNep17(notifyEventArgs.ScriptContainer, notifyEventArgs.ScriptHash, stateItems, balanceChangeRecords, ref nep17TransferIndex);
+                        HandleNotificationNep17(transferHash, notifyEventArgs.ScriptHash, stateItems, balanceChangeRecords, ref nep17TransferIndex);
                     }
                     catch (Exception ex)
                     {
@@ -86,7 +88,7 @@ class Nep17Tracker : TrackerBase
         }
     }
 
-    private void HandleNotificationNep17(IVerifiable? scriptContainer, UInt160 asset, Array stateItems,
+    private void HandleNotificationNep17(UInt256 transferHash, UInt160 asset, Array stateItems,
         HashSet<BalanceChangeRecord> balanceChangeRecords, ref uint transferIndex)
     {
         if (stateItems.Count != 3) return;
@@ -100,10 +102,7 @@ class Nep17Tracker : TrackerBase
         {
             balanceChangeRecords.Add(new BalanceChangeRecord(transferRecord.to, asset));
         }
-        if (scriptContainer is Transaction transaction)
-        {
-            RecordTransferHistoryNep17(asset, transferRecord.from, transferRecord.to, transferRecord.amount, transaction.Hash, ref transferIndex);
-        }
+        RecordTransferHistoryNep17(asset, transferRecord.from, transferRecord.to, transferRecord.amount, transferHash, ref transferIndex);
     }
 
 
