@@ -39,4 +39,32 @@ public class RestServerSettingsTests
         RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
         Assert.AreEqual(IPAddress.Parse(expectedAddress), RestServerSettings.Current.BindAddress);
     }
+
+    [TestMethod]
+    [DataRow("{ \"EnableBasicAuthentication\": true }")]
+    [DataRow("{ \"EnableBasicAuthentication\": true, \"RestUser\": \"user\", \"RestPass\": \"\" }")]
+    [DataRow("{ \"EnableBasicAuthentication\": true, \"RestUser\": \"\", \"RestPass\": \"password\" }")]
+    [DataRow("{ \"EnableBasicAuthentication\": true, \"RestUser\": \" \", \"RestPass\": \"password\" }")]
+    [DataRow("{ \"EnableBasicAuthentication\": true, \"RestUser\": \"user\", \"RestPass\": \" \" }")]
+    public void Load_RejectsMissingBasicAuthenticationCredentials(string settingsJson)
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            RestServerSettings.Load(configuration.GetSection("PluginConfiguration")));
+    }
+
+    [TestMethod]
+    [DataRow("{ \"EnableBasicAuthentication\": false }", false, "", "")]
+    [DataRow("{ \"EnableBasicAuthentication\": true, \"RestUser\": \"user\", \"RestPass\": \"password\" }", true, "user", "password")]
+    public void Load_AcceptsValidBasicAuthenticationSettings(string settingsJson, bool enabled, string user, string password)
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);
+
+        RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
+
+        Assert.AreEqual(enabled, RestServerSettings.Current.EnableBasicAuthentication);
+        Assert.AreEqual(user, RestServerSettings.Current.RestUser);
+        Assert.AreEqual(password, RestServerSettings.Current.RestPass);
+    }
 }
