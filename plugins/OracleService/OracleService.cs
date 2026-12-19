@@ -48,6 +48,7 @@ public sealed class OracleService : Plugin
     private Wallet wallet;
     private readonly ConcurrentDictionary<ulong, OracleTask> pendingQueue = new();
     internal readonly ConcurrentDictionary<ulong, DateTime> finishedCache = new();
+    private readonly ConcurrentDictionary<ulong, OracleRetryState> deferredRequests = new();
     private Timer timer;
     internal CancellationTokenSource cancelSource = new();
     internal OracleStatus status = OracleStatus.Unstarted;
@@ -323,19 +324,48 @@ public sealed class OracleService : Plugin
         await Task.WhenAll(tasks);
     }
 
-    private async Task ProcessRequestAsync(DataCache snapshot, OracleRequest req, CancellationToken cancellation)
+    internal async Task ProcessRequestAsync(DataCache snapshot, OracleRequest req, CancellationToken cancellation,
+        OracleRetryState retryState = null)
     {
         PluginLogger?.Information("Process oracle request start: {OriginalTxid} <{Url}>", req.OriginalTxid, req.Url);
 
-        uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
+        retryState ??= GetRetryState(snapshot, NativeContract.Ledger.CurrentIndex(snapshot) + 1);
+        var readyRequests = new List<(ulong Id, OracleRequest Request, Transaction BackupTx)>();
+        foreach (var (requestId, request) in NativeContract.Oracle.GetRequestsByUrl(snapshot, req.Url))
+        {
+            if (!CanRetryRequest(requestId, retryState)) continue;
+
+            var emptyResponse = new OracleResponse
+            {
+                Id = requestId,
+                Code = OracleResponseCode.InsufficientFunds,
+                Result = Array.Empty<byte>()
+            };
+            var emptyTx = CreateResponseTx(snapshot, request, emptyResponse, retryState.OracleNodes, _system.Settings);
+            var backupTx = emptyTx is null ? null : CreateResponseTx(snapshot, request, new OracleResponse
+            {
+                Id = requestId,
+                Code = OracleResponseCode.ConsensusUnreachable,
+                Result = Array.Empty<byte>()
+            }, retryState.OracleNodes, _system.Settings, true);
+
+            if (emptyTx is null || backupTx is null)
+            {
+                DeferRequest(requestId, retryState);
+                PluginLogger?.Warning("Cannot build an empty Oracle response for request {RequestId}; waiting for oracle roles or fees to change", requestId);
+                continue;
+            }
+            readyRequests.Add((requestId, request, backupTx));
+        }
+
+        if (readyRequests.Count == 0) return;
 
         (OracleResponseCode code, string data) = await ProcessUrlAsync(req.Url, cancellation);
 
         PluginLogger?.Information("Process oracle request end: {OriginalTxid} <{Url}>, responseCode:{ResponseCode}, response:{Response}",
             req.OriginalTxid, req.Url, code, data);
 
-        var oracleNodes = NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height);
-        foreach (var (requestId, request) in NativeContract.Oracle.GetRequestsByUrl(snapshot, req.Url))
+        foreach (var (requestId, request, backupTx) in readyRequests)
         {
             var result = Array.Empty<byte>();
             var responseCode = code;
@@ -352,23 +382,24 @@ public sealed class OracleService : Plugin
                 }
             }
             var response = new OracleResponse() { Id = requestId, Code = responseCode, Result = result };
-            var responseTx = CreateResponseTx(snapshot, request, response, oracleNodes, _system.Settings);
-            var backupTx = CreateResponseTx(snapshot, request, new OracleResponse()
+            var responseTx = CreateResponseTx(snapshot, request, response, retryState.OracleNodes, _system.Settings);
+
+            if (responseTx is null)
             {
-                Code = OracleResponseCode.ConsensusUnreachable,
-                Id = requestId,
-                Result = Array.Empty<byte>()
-            }, oracleNodes, _system.Settings, true);
+                DeferRequest(requestId, retryState);
+                PluginLogger?.Warning("Cannot build an Oracle response for request {RequestId}; waiting for oracle roles or fees to change", requestId);
+                continue;
+            }
+            deferredRequests.TryRemove(requestId, out _);
 
             PluginLogger?.Information("Built response tx: {OriginalTxid}-({RequestId}) {ResponseTxHash}, responseCode:{ResponseCode}, result:{Result}, validUntilBlock:{ValidUntilBlock}, backupTx:{BackupTxHash}-{BackupValidUntilBlock}",
                 req.OriginalTxid, requestId, responseTx.Hash, responseCode, result.ToHexString(), responseTx.ValidUntilBlock, backupTx.Hash, backupTx.ValidUntilBlock);
 
             var tasks = new List<Task>();
-            ECPoint[] oraclePublicKeys = NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height);
             foreach (var account in wallet.GetAccounts())
             {
                 var oraclePub = account.GetKey()?.PublicKey;
-                if (!account.HasKey || account.Lock || !oraclePublicKeys.Contains(oraclePub)) continue;
+                if (!account.HasKey || account.Lock || !retryState.OracleNodes.Contains(oraclePub)) continue;
 
                 var txSign = responseTx.Sign(account.GetKey(), _system.Settings.Network);
                 var backTxSign = backupTx.Sign(account.GetKey(), _system.Settings.Network);
@@ -391,12 +422,18 @@ public sealed class OracleService : Plugin
             {
                 using (var snapshot = _system.GetSnapshotCache())
                 {
-                    SyncPendingQueue(snapshot);
-                    foreach (var (id, request) in NativeContract.Oracle.GetRequests(snapshot))
+                    var requests = NativeContract.Oracle.GetRequests(snapshot).ToArray();
+                    SyncPendingQueue(requests.Select(p => p.Item1).ToHashSet());
+                    OracleRetryState retryState = null;
+                    var processedUrls = new HashSet<string>();
+                    foreach (var (id, request) in requests)
                     {
                         if (cancellation.IsCancellationRequested) break;
-                        if (!finishedCache.ContainsKey(id) && (!pendingQueue.TryGetValue(id, out OracleTask task) || task.Tx is null))
-                            await ProcessRequestAsync(snapshot, request, cancellation);
+                        if (finishedCache.ContainsKey(id) || (pendingQueue.TryGetValue(id, out OracleTask task) && task.Tx is not null))
+                            continue;
+                        retryState ??= GetRetryState(snapshot, NativeContract.Ledger.CurrentIndex(snapshot) + 1);
+                        if (CanRetryRequest(id, retryState) && processedUrls.Add(request.Url))
+                            await ProcessRequestAsync(snapshot, request, cancellation, retryState);
                     }
                 }
                 if (cancellation.IsCancellationRequested) break;
@@ -423,14 +460,40 @@ public sealed class OracleService : Plugin
     }
 
 
-    private void SyncPendingQueue(DataCache snapshot)
+    private void SyncPendingQueue(HashSet<ulong> onChainRequestIds)
     {
-        var offChainRequests = NativeContract.Oracle.GetRequests(snapshot).ToDictionary(r => r.Item1, r => r.Item2);
-        var onChainRequests = pendingQueue.Keys.Except(offChainRequests.Keys);
-        foreach (var onChainRequest in onChainRequests)
+        foreach (var id in pendingQueue.Keys)
         {
-            pendingQueue.TryRemove(onChainRequest, out _);
+            if (!onChainRequestIds.Contains(id)) pendingQueue.TryRemove(id, out _);
         }
+        foreach (var id in deferredRequests.Keys)
+        {
+            if (!onChainRequestIds.Contains(id)) deferredRequests.TryRemove(id, out _);
+        }
+    }
+
+    private OracleRetryState GetRetryState(DataCache snapshot, uint height)
+        => new(
+            NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height),
+            NativeContract.Policy.GetFeePerByte(snapshot),
+            NativeContract.Policy.GetExecFeeFactorWithDecimals(_system.Settings, snapshot, height - 1));
+
+    internal bool CanRetryRequest(ulong requestId, OracleRetryState state)
+        => !deferredRequests.TryGetValue(requestId, out var deferredState) || !deferredState.Matches(state);
+
+    internal void DeferRequest(ulong requestId, OracleRetryState state)
+        => deferredRequests[requestId] = state;
+
+    internal sealed class OracleRetryState(ECPoint[] oracleNodes, long feePerByte, System.Numerics.BigInteger execFeeFactor)
+    {
+        public ECPoint[] OracleNodes { get; } = oracleNodes;
+
+        public bool Matches(OracleRetryState other)
+            => FeePerByte == other.FeePerByte && ExecFeeFactor == other.ExecFeeFactor
+                && OracleNodes.SequenceEqual(other.OracleNodes);
+
+        private long FeePerByte { get; } = feePerByte;
+        private System.Numerics.BigInteger ExecFeeFactor { get; } = execFeeFactor;
     }
 
     private async Task<(OracleResponseCode, string)> ProcessUrlAsync(string url, CancellationToken cancellation)
@@ -464,8 +527,11 @@ public sealed class OracleService : Plugin
     {
         var requestTx = NativeContract.Ledger.GetTransactionState(snapshot, request.OriginalTxid);
         var n = oracleNodes.Length;
+        if (n == 0) return null;
         var m = n - (n - 1) / 3;
         var oracleSignContract = Contract.CreateMultiSigContract(m, oracleNodes);
+        if (66 * m > Witness.MaxInvocationScript || oracleSignContract.Script.Length > Witness.MaxVerificationScript)
+            return null;
         if (!SmartContract.Helper.IsMultiSigContract(oracleSignContract.Script, out var parameters))
             throw new InvalidOperationException("Invalid oracle multisignature contract.");
 
@@ -507,7 +573,7 @@ public sealed class OracleService : Plugin
         // Calculate network fee
 
         var oracleContract = NativeContract.ContractManagement.GetContract(snapshot, NativeContract.Oracle.Hash);
-        var engine = ApplicationEngine.Create(TriggerType.Verification, tx, snapshot.CloneCache(), settings: settings);
+        using var engine = ApplicationEngine.Create(TriggerType.Verification, tx, snapshot.CloneCache(), settings: settings);
         ContractMethodDescriptor md = oracleContract.Manifest.Abi.GetMethod(ContractBasicMethod.Verify, ContractBasicMethod.VerifyPCount);
         engine.LoadContract(oracleContract, md, CallFlags.None);
         if (engine.Execute() != VMState.HALT) return null;
@@ -537,6 +603,7 @@ public sealed class OracleService : Plugin
         }
         size += tx.Attributes.GetVarSize();
         tx.NetworkFee += size * feePerByte;
+        if (tx.NetworkFee > request.GasForResponse) return null;
 
         // Calcualte system fee
 
