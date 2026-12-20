@@ -127,10 +127,10 @@ public class LogReader : Plugin
 
             if (raw["executions"] is JArray executions)
             {
-                var triggerName = trigger.ToString();
                 for (var i = 0; i < executions.Count;)
                 {
-                    if (executions[i]!["trigger"]?.AsString().Equals(triggerName, StringComparison.OrdinalIgnoreCase) == false)
+                    if (!Enum.TryParse(executions[i]!["trigger"]?.AsString(), true, out TriggerType executionTrigger)
+                        || !trigger.HasFlag(executionTrigger))
                         executions.RemoveAt(i);
                     else
                         i++;

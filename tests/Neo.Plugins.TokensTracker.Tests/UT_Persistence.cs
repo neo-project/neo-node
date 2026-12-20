@@ -29,12 +29,14 @@ namespace Neo.Plugins.TokensTracker.Tests;
 public class UT_Persistence
 {
     [TestMethod]
-    [DataRow(false, false, false)]
-    [DataRow(true, false, false)]
-    [DataRow(true, true, false)]
-    [DataRow(false, false, true)]
-    [DataRow(true, true, true)]
-    public void BalanceQueriesPreserveConsensusStorageAndHandleMalformedTransfers(bool nft, bool divisible, bool writesStorage)
+    [DataRow(false, false, false, TriggerType.Application)]
+    [DataRow(true, false, false, TriggerType.Application)]
+    [DataRow(true, true, false, TriggerType.Application)]
+    [DataRow(false, false, true, TriggerType.Application)]
+    [DataRow(true, true, true, TriggerType.Application)]
+    [DataRow(false, false, false, TriggerType.OnPersist)]
+    [DataRow(false, false, false, TriggerType.PostPersist)]
+    public void BalanceQueriesPreserveConsensusStorageAndHandleMalformedTransfers(bool nft, bool divisible, bool writesStorage, TriggerType trigger)
     {
         var settings = ProtocolSettings.Default with
         {
@@ -100,7 +102,18 @@ public class UT_Persistence
             script.EmitPush("Transfer");
             script.EmitSysCall(ApplicationEngine.System_Runtime_Notify);
         }
-        using var engine = ApplicationEngine.Create(TriggerType.Application, tx, snapshot, system.GenesisBlock,
+        if (trigger != TriggerType.Application)
+        {
+            // A system transfer can also burn GAS, with the account as the sender.
+            script.EmitPush(25);
+            script.Emit(OpCode.PUSHNULL);
+            script.EmitPush(recipient.ToArray());
+            script.EmitPush(3);
+            script.Emit(OpCode.PACK);
+            script.EmitPush("Transfer");
+            script.EmitSysCall(ApplicationEngine.System_Runtime_Notify);
+        }
+        using var engine = ApplicationEngine.Create(trigger, trigger == TriggerType.Application ? tx : null, snapshot, system.GenesisBlock,
             settings: system.Settings, gas: 10_00000000);
         engine.LoadScript(script.ToArray(), configureState: state =>
         {
@@ -108,7 +121,7 @@ public class UT_Persistence
             state.ScriptHash = asset;
         });
         Assert.AreEqual(VMState.HALT, engine.Execute(), engine.FaultException?.ToString());
-        Assert.HasCount(2, engine.Notifications);
+        Assert.HasCount(trigger == TriggerType.Application ? 2 : 3, engine.Notifications);
         // Core exposes execution events to plugins, but its event constructor is internal.
         var execution = (Blockchain.ApplicationExecuted)Activator.CreateInstance(typeof(Blockchain.ApplicationExecuted),
             BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { engine }, null)!;
@@ -144,7 +157,13 @@ public class UT_Persistence
         {
             var balance = database.FindPrefix<Nep17BalanceKey, TokenBalance>(new byte[] { 0xe8 }).Single();
             Assert.AreEqual(new System.Numerics.BigInteger(500), balance.Item2.Balance);
-            Assert.HasCount(1, tracker.QueryTransfers<Nep17TransferKey, TokenTransfer>(0xea, recipient, 0, 2));
+            var transfers = tracker.QueryTransfers<Nep17TransferKey, TokenTransfer>(0xea, recipient, 0, 2).ToArray();
+            Assert.HasCount(1, transfers);
+            Assert.AreEqual(trigger == TriggerType.Application ? tx.Hash : block.Hash, transfers[0].val.TxHash);
+            var sentTransfers = tracker.QueryTransfers<Nep17TransferKey, TokenTransfer>(0xe9, recipient, 0, 2).ToArray();
+            Assert.HasCount(trigger == TriggerType.Application ? 0 : 1, sentTransfers);
+            if (sentTransfers.Length > 0)
+                Assert.AreEqual(block.Hash, sentTransfers[0].val.TxHash);
         }
     }
 
