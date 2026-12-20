@@ -99,7 +99,12 @@ expect {
 #
 send "create address\n"
 
+# ConsolePercent queries the cursor position, but expect is not a terminal emulator.
 expect {
+    -exact "\033\[6n" {
+        send -- "\033\[1;1R"
+        exp_continue -continue_timer
+    }
     "neo> " { }
     "Error: " { exit 2 }
     timeout { exit 1 }
