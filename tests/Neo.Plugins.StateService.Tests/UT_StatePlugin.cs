@@ -103,9 +103,11 @@ public class UT_StatePlugin
     }
 
     [TestMethod]
-    public void TestVerifyProof_WithTruncatedProof_UsesInvalidParams()
+    [DataRow("AA==")]
+    [DataRow("AP0AAQ==")]
+    public void TestVerifyProof_WithMalformedProof_UsesInvalidParams(string proof)
     {
-        var exception = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.VerifyProof(UInt256.Zero, "AA=="));
+        var exception = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.VerifyProof(UInt256.Zero, proof));
         Assert.AreEqual(RpcError.InvalidParams.Code, exception.HResult);
     }
 

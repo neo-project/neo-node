@@ -35,12 +35,11 @@ public class UT_RpcErrorHandling
     [TestMethod]
     public async Task InvalidHandlerParametersUseInvalidParamsCode()
     {
-        _rpcServer.RegisterMethods(new FaultingHandler());
         foreach (var (method, parameters) in new (string, JArray)[]
         {
             ("getunclaimedgas", new JArray()),
             ("getcontractstate", new JArray { "zz" }),
-            ("formatfailure", new JArray())
+            ("getstorage", new JArray { "GasToken", "!" })
         })
         {
             var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
@@ -55,14 +54,20 @@ public class UT_RpcErrorHandling
     }
 
     [TestMethod]
-    public async Task UnexpectedHandlerExceptionUsesInternalErrorCode()
+    [DataRow("faultingmethod")]
+    [DataRow("formatfailure")]
+    [DataRow("argumentfailure")]
+    [DataRow("indexfailure")]
+    [DataRow("streamfailure")]
+    [DataRow("asyncformatfailure")]
+    public async Task UnexpectedHandlerExceptionUsesInternalErrorCode(string method)
     {
         _rpcServer.RegisterMethods(new FaultingHandler());
         var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
         {
             ["jsonrpc"] = "2.0",
             ["id"] = 1,
-            ["method"] = "faultingmethod",
+            ["method"] = method,
             ["params"] = new JArray()
         });
         Assert.AreEqual(RpcError.InternalServerError.Code, response!["error"]!["code"]!.AsNumber());
@@ -81,6 +86,32 @@ public class UT_RpcErrorHandling
         });
 
         Assert.AreEqual(RpcError.InvalidRequest.Code, response!["error"]!["code"]!.AsNumber());
+        // The exception stored in the faulted task has never been thrown, so it has no stack trace.
+        Assert.IsNull(response["error"]!["data"]);
+    }
+
+    [TestMethod]
+    [DataRow("rpcfailure", "")]
+    [DataRow("rpcfailurewithdata", "Details")]
+    public async Task RpcExceptionPreservesErrorData(string method, string details)
+    {
+        _rpcServer.RegisterMethods(new FaultingHandler());
+        var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = method,
+            ["params"] = new JArray()
+        });
+        Assert.AreEqual(RpcError.InvalidRequest.Code, response!["error"]!["code"]!.AsNumber());
+#if DEBUG
+        Assert.IsNotNull(response["error"]!["data"]);
+        var data = response["error"]!["data"]!.AsString();
+        Assert.IsFalse(data.StartsWith('\n'));
+        if (details.Length > 0) Assert.StartsWith(details + "\n", data);
+#else
+        Assert.AreEqual(details, response["error"]!["data"]?.AsString() ?? string.Empty);
+#endif
     }
 
     private sealed class FaultingHandler
@@ -89,7 +120,25 @@ public class UT_RpcErrorHandling
         public JToken FaultingMethod() => throw new InvalidOperationException("Unexpected failure");
 
         [RpcMethod]
-        public JToken FormatFailure() => throw new FormatException("Invalid token ID");
+        public JToken FormatFailure() => throw new FormatException("Invalid stored data");
+
+        [RpcMethod]
+        public JToken ArgumentFailure() => throw new ArgumentException("Internal argument error");
+
+        [RpcMethod]
+        public JToken IndexFailure() => throw new IndexOutOfRangeException();
+
+        [RpcMethod]
+        public JToken StreamFailure() => throw new EndOfStreamException();
+
+        [RpcMethod]
+        public Task<JToken> AsyncFormatFailure() => Task.FromException<JToken>(new FormatException("Invalid stored data"));
+
+        [RpcMethod]
+        public JToken RpcFailure() => throw new RpcException(RpcError.InvalidRequest);
+
+        [RpcMethod]
+        public JToken RpcFailureWithData() => throw new RpcException(RpcError.InvalidRequest.WithData("Details"));
 
         [RpcMethod]
         public JToken BlockingRpcFailure() => Task.FromException<JToken>(new RpcException(RpcError.InvalidRequest)).Result;

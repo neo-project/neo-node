@@ -300,8 +300,9 @@ class Nep11Tracker : TrackerBase
     {
         var nep11Hash = address.ScriptHash;
 
+        var token = Result.Ok_Or(() => tokenId.HexToBytes(), RpcError.InvalidParams.WithData("Invalid token ID"));
         using ScriptBuilder sb = new();
-        sb.EmitDynamicCall(nep11Hash, "properties", CallFlags.ReadOnly, tokenId.HexToBytes());
+        sb.EmitDynamicCall(nep11Hash, "properties", CallFlags.ReadOnly, token);
         using var snapshot = _neoSystem.GetSnapshotCache();
 
         using var engine = ApplicationEngine.Run(sb.ToArray(), snapshot, settings: _neoSystem.Settings);

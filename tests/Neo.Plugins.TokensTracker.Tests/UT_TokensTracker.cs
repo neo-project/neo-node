@@ -25,7 +25,9 @@ namespace Neo.Plugins.TokensTracker.Tests;
 public class UT_TokensTracker
 {
     [TestMethod]
-    public void MissingNep11ContractReturnsExecutionFailed()
+    [DataRow("00", -608)]
+    [DataRow("zz", -32602)]
+    public void Nep11PropertiesReturnsExpectedError(string tokenId, int expectedCode)
     {
         var defaults = ProtocolSettings.Default;
         var settings = new ProtocolSettings
@@ -48,8 +50,8 @@ public class UT_TokensTracker
         using var tracker = new Nep11Tracker(store, 100, false, system);
         var address = new Address(UInt160.Zero, system.Settings.AddressVersion);
 
-        var exception = Assert.ThrowsExactly<RpcException>(() => tracker.GetNep11Properties(address, "00"));
-        Assert.AreEqual(RpcError.ExecutionFailed.Code, exception.HResult);
+        var exception = Assert.ThrowsExactly<RpcException>(() => tracker.GetNep11Properties(address, tokenId));
+        Assert.AreEqual(expectedCode, exception.HResult);
     }
 
     [TestMethod]

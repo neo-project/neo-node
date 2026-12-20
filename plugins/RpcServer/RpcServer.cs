@@ -346,39 +346,17 @@ public partial class RpcServer : IDisposable
 
             throw new RpcException(RpcError.MethodNotFound.WithData(method));
         }
-        catch (FormatException ex)
-        {
-            return CreateErrorResponse(request["id"], RpcError.InvalidParams.WithData(ex.Message));
-        }
-        catch (IndexOutOfRangeException ex)
-        {
-            return CreateErrorResponse(request["id"], RpcError.InvalidParams.WithData(ex.Message));
-        }
-        catch (Exception ex) when (ex is not RpcException)
+        catch (Exception ex)
         {
             var unwrapped = UnwrapException(ex);
-            var error = unwrapped switch
-            {
-                RpcException rpcException => rpcException.GetError(),
-                ArgumentException or FormatException or IndexOutOfRangeException or EndOfStreamException
-                    => RpcError.InvalidParams.WithData(unwrapped.Message),
-                _ => RpcError.InternalServerError.WithData(unwrapped.Message)
-            };
+            var error = unwrapped is RpcException rpcException
+                ? rpcException.GetError()
+                : RpcError.InternalServerError.WithData(unwrapped.Message);
 #if DEBUG
-            return CreateErrorResponse(request["id"],
-                RpcErrorFactory.NewCustomError(error.Code, error.Message,
-                    $"{error.Data}\n{unwrapped.StackTrace}"));
-#else
+            error = error.WithData(string.Join('\n', new[] { error.Data, unwrapped.StackTrace }
+                .Where(data => !string.IsNullOrEmpty(data))));
+#endif
             return CreateErrorResponse(request["id"], error);
-#endif
-        }
-        catch (RpcException ex)
-        {
-#if DEBUG
-            return CreateErrorResponse(request["id"], RpcErrorFactory.NewCustomError(ex.HResult, ex.Message, ex.StackTrace ?? string.Empty));
-#else
-            return CreateErrorResponse(request["id"], ex.GetError());
-#endif
         }
     }
 
@@ -403,13 +381,13 @@ public partial class RpcServer : IDisposable
                 }
                 catch (Exception e) when (e is not RpcException)
                 {
-                    throw new ArgumentException($"Invalid value for parameter '{param.Name}'", e);
+                    throw new RpcException(RpcError.InvalidParams.WithData($"Invalid value for parameter '{param.Name}'"));
                 }
             }
             else
             {
                 if (param.Required)
-                    throw new ArgumentException($"Required parameter '{param.Name}' is missing");
+                    throw new RpcException(RpcError.InvalidParams.WithData($"Required parameter '{param.Name}' is missing"));
                 args[i] = param.DefaultValue;
             }
         }

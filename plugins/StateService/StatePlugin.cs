@@ -255,7 +255,7 @@ public class StatePlugin : Plugin
                 proofs.Add(reader.ReadVarBytes());
             }
         }
-        catch (EndOfStreamException ex)
+        catch (Exception ex) when (ex is EndOfStreamException or FormatException)
         {
             throw new RpcException(RpcError.InvalidParams.WithData(ex.Message));
         }
