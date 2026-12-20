@@ -253,14 +253,16 @@ public partial class UT_RpcServer
     public void TestGetContractState_InvalidFormat()
     {
         // Invalid Hash format (not hex)
-        var exHash = Assert.ThrowsExactly<FormatException>(
+        var exHash = Assert.ThrowsExactly<RpcException>(
             () => _ = _rpcServer.GetContractState(new("0xInvalidHashString")));
+        Assert.AreEqual(RpcError.InvalidParams.Code, exHash.HResult);
 
         // Invalid ID format (not integer - although ContractNameOrHashOrId constructor might catch this)
         // Assuming the input could come as a JValue string that fails parsing later
         // For now, let's test with an invalid name that doesn't match natives or parse as hash/id
-        var exName = Assert.ThrowsExactly<FormatException>(
+        var exName = Assert.ThrowsExactly<RpcException>(
             () => _ = _rpcServer.GetContractState(new("InvalidContractName")));
+        Assert.AreEqual(RpcError.InvalidParams.Code, exName.HResult);
     }
 
     [TestMethod]
