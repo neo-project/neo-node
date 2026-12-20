@@ -116,7 +116,7 @@ public class LogReader : Plugin
         if (raw == null)
         {
             raw = TransactionToJObject(hash);
-            if (raw == null) throw new RpcException(RpcError.InvalidParams.WithData("Unknown transaction/blockhash"));
+            if (raw == null) throw new RpcException(RpcError.UnknownScriptContainer);
         }
 
         if (!string.IsNullOrEmpty(triggerType))

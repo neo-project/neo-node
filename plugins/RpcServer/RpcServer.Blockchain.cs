@@ -287,7 +287,8 @@ partial class RpcServer
                 return native.Hash;
         }
 
-        return UInt160.Parse(keyword);
+        if (UInt160.TryParse(keyword, out var hash)) return hash;
+        throw new RpcException(RpcError.InvalidParams.WithData($"Invalid contract hash or name: {keyword}"));
     }
 
     /// <summary>
@@ -438,7 +439,8 @@ partial class RpcServer
         using var snapshot = system.GetSnapshotCache();
         int id = GetContractId(snapshot, contractNameOrHashOrId);
 
-        var key = Convert.FromBase64String(base64Key);
+        var key = Result.Ok_Or(() => Convert.FromBase64String(base64Key),
+            RpcError.InvalidParams.WithData("Invalid storage key"));
         var item = snapshot.TryGet(new StorageKey
         {
             Id = id,
