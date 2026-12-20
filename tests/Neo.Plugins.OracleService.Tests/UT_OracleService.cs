@@ -9,6 +9,7 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.Cryptography;
 using Neo.Cryptography.ECC;
 using Neo.Extensions;
 using Neo.Network.P2P.Payloads;
@@ -16,8 +17,11 @@ using Neo.Plugins.OracleService.Protocols;
 using Neo.Plugins.RpcServer;
 using Neo.SmartContract;
 using Neo.SmartContract.Native;
+using Neo.VM;
 using Neo.Wallets;
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Reflection;
 using static Neo.Plugins.OracleService.Tests.TestBlockchain;
 
 namespace Neo.Plugins.OracleService.Tests;
@@ -350,6 +354,63 @@ public class UT_OracleService
         _ = recovered.ToArray().AsSerializable<Transaction>();
     }
 
+
+    [TestMethod]
+    public async Task ProcessRequestAsyncSkipsUnaffordableResponseAndContinues()
+    {
+        using var snapshot = GetTestSnapshotCache();
+        using var oracle = new OracleService { _system = s_theNeoSystem };
+        oracle.protocols["https"] = new TrackingProtocol();
+
+        // Nine designated nodes make the minimum response budget insufficient.
+        var nodes = Enumerable.Range(1, 8)
+            .Select(i => new KeyPair(Enumerable.Repeat((byte)i, 32).ToArray()).PublicKey)
+            .Append(s_walletAccount.GetKey().PublicKey).OrderBy(p => p).ToArray();
+        uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
+        var roleKey = new KeyBuilder(NativeContract.RoleManagement.Id, (byte)Role.Oracle).AddBigEndian(height);
+        var roleNodes = new Neo.VM.Types.Array(nodes.Select(p => (Neo.VM.Types.StackItem)p.ToArray()));
+        snapshot.Add(roleKey, new StorageItem(BinarySerializer.Serialize(roleNodes, ExecutionEngineLimits.Default)));
+
+        const string url = "https://example.invalid/test";
+        snapshot.Add(NativeContract.Ledger.CreateStorageKey(11, UInt256.Zero), new(new TransactionState
+        {
+            BlockIndex = 1,
+            Transaction = new() { Signers = [], Attributes = [], ValidUntilBlock = 1, Witnesses = [] }
+        }));
+
+        OracleRequest AddRequest(ulong id, long budget)
+        {
+            var request = new OracleRequest
+            {
+                OriginalTxid = UInt256.Zero,
+                GasForResponse = budget,
+                Url = url,
+                Filter = "",
+                CallbackContract = UInt160.Zero,
+                CallbackMethod = "callback",
+                UserData = []
+            };
+            snapshot.Add(new KeyBuilder(NativeContract.Oracle.Id, 7).AddBigEndian(id), new StorageItem(request));
+            return request;
+        }
+
+        var unaffordable = AddRequest(1, 10_000_000);
+        AddRequest(2, 100_000_000);
+        var ids = new Neo.VM.Types.Array { 1, 2 };
+        snapshot.Add(new KeyBuilder(NativeContract.Oracle.Id, 6).Add(Crypto.Hash160(url.ToStrictUtf8Bytes())),
+            new StorageItem(BinarySerializer.Serialize(ids, ExecutionEngineLimits.Default)));
+
+        // Only one oracle key is available, so valid responses remain in the pending queue.
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(OracleService).GetField("wallet", flags)!.SetValue(oracle, s_wallet);
+        var processRequest = typeof(OracleService).GetMethod("ProcessRequestAsync", flags)!;
+        await (Task)processRequest.Invoke(oracle, [snapshot, unaffordable, CancellationToken.None])!;
+
+        var pendingQueue = (IDictionary)typeof(OracleService).GetField("pendingQueue", flags)!.GetValue(oracle)!;
+        Assert.IsFalse(pendingQueue.Contains(1UL));
+        Assert.IsFalse(oracle.finishedCache.ContainsKey(1UL));
+        Assert.IsTrue(pendingQueue.Contains(2UL));
+    }
 
     [TestMethod]
     public async Task TestStartAfterStopUsesFreshCancellationSource()
