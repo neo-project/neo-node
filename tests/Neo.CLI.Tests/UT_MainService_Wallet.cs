@@ -313,16 +313,25 @@ public class UT_MainService_Wallet
     }
 
     [TestMethod]
-    public void TestStartAppliesConfiguredLogDirectory()
+    [DataRow("Info", true, true)]
+    [DataRow("Warning", true, false)]
+    [DataRow("Info", false, true)]
+    public void TestStartAppliesConfiguredLogging(string verbosity, bool consoleOutput, bool logsInformation)
     {
         var previousSettings = Settings.Custom;
+        var previousProtocol = ProtocolSettings.Custom;
+        var previousLoggerFactory = Logs.LoggerFactory;
         var logDirectory = Path.Combine(Path.GetTempPath(), $"neo-cli-logs-{Guid.NewGuid():N}");
+        var service = new MainService();
+        const string logSource = "VerbosityTest";
+        const string information = "Verbosity check: information";
+        const string warning = "Verbosity check: warning";
 
         try
         {
             Settings.Custom = new Settings
             {
-                Logger = new LoggerSettings { Active = true, Path = logDirectory, ConsoleOutput = false },
+                Logger = new LoggerSettings { Active = true, Path = logDirectory, ConsoleOutput = consoleOutput },
                 Storage = new StorageSettings { Engine = nameof(MemoryStore), Path = string.Empty },
                 P2P = new P2PSettings(),
                 UnlockWallet = new UnlockWalletSettings(),
@@ -330,19 +339,46 @@ public class UT_MainService_Wallet
                 Plugins = new PluginsSettings()
             };
 
-            var service = new MainService();
-            service.Start(new CommandLineOptions());
+            service.OnStartWithCommandLine(["--verbose", verbosity]);
 
             Assert.IsTrue(SpinWait.SpinUntil(() =>
             {
                 var neoSystemField = typeof(MainService).GetField("_neoSystem", BindingFlags.NonPublic | BindingFlags.Instance);
                 return neoSystemField?.GetValue(service) is not null;
             }, TimeSpan.FromSeconds(5)));
-            service.Stop();
+
+            using var console = new StringWriter();
+            var previousConsole = Console.Out;
+            var factory = Logs.LoggerFactory;
+            Assert.IsNotNull(factory);
+            try
+            {
+                Console.SetOut(console);
+                var logger = factory(logSource);
+                using var disposableLogger = logger as IDisposable;
+                logger.Information(information);
+                logger.Warning(warning);
+            }
+            finally
+            {
+                Console.SetOut(previousConsole);
+            }
+
+            var logFile = Directory.GetFiles(Path.Combine(logDirectory, logSource), "log-*.txt").Single();
+            var log = File.ReadAllText(logFile);
+            Assert.Contains(warning, log);
+            Assert.AreEqual(logsInformation, log.Contains(information, StringComparison.Ordinal));
+            var output = console.ToString();
+            Assert.AreEqual(consoleOutput, output.Contains(warning, StringComparison.Ordinal));
+            Assert.AreEqual(consoleOutput && logsInformation, output.Contains(information, StringComparison.Ordinal));
         }
         finally
         {
+            service.Stop();
+            Logs.LoggerFactory = previousLoggerFactory;
+            ProtocolSettings.Custom = previousProtocol;
             Settings.Custom = previousSettings;
+            if (Directory.Exists(logDirectory)) Directory.Delete(logDirectory, recursive: true);
         }
     }
 

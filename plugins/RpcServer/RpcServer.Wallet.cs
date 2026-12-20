@@ -255,13 +255,13 @@ partial class RpcServer
         {
             wallet = Wallet.Open(path, password, system.Settings).NotNull_Or(RpcError.WalletNotSupported);
         }
-        catch (NullReferenceException)
-        {
-            throw new RpcException(RpcError.WalletNotSupported);
-        }
         catch (InvalidOperationException)
         {
             throw new RpcException(RpcError.WalletNotSupported.WithData("Invalid password."));
+        }
+        catch (Exception)
+        {
+            throw new RpcException(RpcError.WalletNotSupported);
         }
 
         return true;
@@ -984,14 +984,8 @@ partial class RpcServer
             ["exception"] = GetExceptionMessage(engine.FaultException)
         };
 
-        try
-        {
-            json["stack"] = new JArray(engine.ResultStack.Select(p => p.ToJson(settings.MaxStackSize)));
-        }
-        catch (Exception ex)
-        {
-            json["exception"] = ex.Message;
-        }
+        // A stack item that cannot be serialized must not turn a successful execution into a failure.
+        json["stack"] = InvokeResultJsonSerializer.ToJsonArray(engine.ResultStack, settings.MaxStackSize);
         return json;
     }
 

@@ -85,4 +85,19 @@ public partial class UT_RpcServer
         Assert.AreEqual("error: Max size reached.", stack[1].AsString());
         Assert.AreEqual(nameof(Integer), stack[2]["type"].AsString());
     }
+
+    [TestMethod]
+    public void TestToJsonArrayReportsFailedItemInPlace()
+    {
+        // Deeper than the JSON nesting limit, but a perfectly valid VM stack item.
+        StackItem deep = new VMArray();
+        for (var i = 0; i < 40; i++) deep = new VMArray([deep]);
+
+        var stack = InvokeResultJsonSerializer.ToJsonArray([deep, new Integer(7)], int.MaxValue);
+
+        Assert.HasCount(2, stack);
+        Assert.StartsWith("error: ", stack[0].AsString());
+        StringAssert.Contains(stack[0].AsString(), "nesting");
+        Assert.AreEqual("7", stack[1]["value"].AsString());
+    }
 }

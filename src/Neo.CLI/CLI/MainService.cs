@@ -361,7 +361,6 @@ public partial class MainService : ConsoleServiceBase, IWalletProvider
         if (NeoSystem != null) return;
         bool verifyImport = !(options.NoVerify ?? false);
 
-        Utility.LogLevel = options.Verbose;
         var protocol = LoadProtocolSettings(options);
         CustomApplicationSettings(options, Settings.Default);
         if (!string.IsNullOrEmpty(Settings.Default.Logger.Path) && Settings.Default.Logger.Active)
