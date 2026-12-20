@@ -158,6 +158,15 @@ public class UT_LogReader
         Assert.HasCount(1, executions);
         Assert.AreEqual("PostPersist", executions[0]["trigger"]);
 
+        foreach (var filter in new[] { "System", "All", "system", "all" })
+        {
+            blockJson = (JObject)s_neoSystemFixture.logReader.GetApplicationLog(block.Hash, filter);
+            executions = (JArray)blockJson["executions"];
+            Assert.HasCount(2, executions, filter);
+            Assert.AreEqual("OnPersist", executions[0]["trigger"]);
+            Assert.AreEqual("PostPersist", executions[1]["trigger"]);
+        }
+
         var invalidTrigger = Assert.ThrowsExactly<RpcException>(() =>
             s_neoSystemFixture.logReader.GetApplicationLog(block.Hash, "true"));
         Assert.AreEqual(RpcError.InvalidParams.Code, invalidTrigger.HResult);
@@ -165,6 +174,15 @@ public class UT_LogReader
         JObject transactionJson = (JObject)s_neoSystemFixture.logReader.GetApplicationLog(s_neoSystemFixture.txs[0].Hash);
         executions = (JArray)transactionJson["executions"];
         Assert.HasCount(1, executions);
+
+        transactionJson = (JObject)s_neoSystemFixture.logReader.GetApplicationLog(s_neoSystemFixture.txs[0].Hash, "All");
+        Assert.HasCount(1, (JArray)transactionJson["executions"]);
+
+        transactionJson = (JObject)s_neoSystemFixture.logReader.GetApplicationLog(s_neoSystemFixture.txs[0].Hash, "System");
+        Assert.IsEmpty((JArray)transactionJson["executions"]);
+
+        transactionJson = (JObject)s_neoSystemFixture.logReader.GetApplicationLog(s_neoSystemFixture.txs[0].Hash);
+        executions = (JArray)transactionJson["executions"];
         Assert.AreEqual(nameof(VMState.HALT), executions[0]["vmstate"]);
         Assert.IsTrue(executions[0]["stack"][0]["value"].GetBoolean());
         notifications = (JArray)executions[0]["notifications"];

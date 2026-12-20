@@ -103,7 +103,7 @@ class Diagnostic : IDiagnostic
             Caller = currentNode!
         };
         foreach (var item in args)
-            call.Arguments.Add(item.DeepCopy(true));
+            call.Arguments.Add(item.DeepCopy());
         currentNode!.Calls.Add(call);
         currentNode = call;
     }
@@ -140,7 +140,7 @@ class Diagnostic : IDiagnostic
             Caller = currentNode!
         };
         for (int i = 0; i < token.ParametersCount; i++)
-            call.Arguments.Add(engine.Peek(i).DeepCopy(true));
+            call.Arguments.Add(engine.Peek(i).DeepCopy());
         currentNode!.Calls.Add(call);
         currentNode = call;
     }
@@ -166,7 +166,7 @@ class Diagnostic : IDiagnostic
             Name = interop.Name
         };
         for (int i = 0; i < interop.Parameters.Count; i++)
-            call.Arguments.Add(engine.Peek(i).DeepCopy(true));
+            call.Arguments.Add(engine.Peek(i).DeepCopy());
         currentNode!.Calls.Add(call);
     }
 
@@ -177,7 +177,7 @@ class Diagnostic : IDiagnostic
         {
             var interop = ApplicationEngine.GetInteropDescriptor(instruction.TokenU32);
             if (interop.Handler.ReturnType != typeof(void))
-                call.Result = engine.Peek().DeepCopy(true);
+                call.Result = engine.Peek().DeepCopy();
         }
     }
 
@@ -187,7 +187,7 @@ class Diagnostic : IDiagnostic
         {
             for (var i = 0; i < instruction.TokenU8_1; i++)
             {
-                call.Arguments.Add(engine.Peek(i).DeepCopy(true));
+                call.Arguments.Add(engine.Peek(i).DeepCopy());
             }
         }
     }
@@ -199,7 +199,7 @@ class Diagnostic : IDiagnostic
         {
             var stack = engine.CurrentContext!.EvaluationStack;
             if (stack.Count > 0)
-                call.ReturnValue = stack.Peek().DeepCopy(true);
+                call.ReturnValue = stack.Peek().DeepCopy();
         }
     }
 
@@ -216,7 +216,7 @@ class Diagnostic : IDiagnostic
             Caller = currentNode!
         };
         foreach (var arg in args)
-            call.Arguments.Add(arg.DeepCopy(true));
+            call.Arguments.Add(arg.DeepCopy());
         currentNode!.Calls.Add(call);
         currentNode = call;
     }
@@ -240,7 +240,7 @@ class Diagnostic : IDiagnostic
             Caller = currentNode!
         };
         foreach (var arg in args)
-            call.Arguments.Add(arg.DeepCopy(true));
+            call.Arguments.Add(arg.DeepCopy());
         currentNode!.Calls.Add(call);
         currentNode = call;
     }
