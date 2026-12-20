@@ -274,6 +274,37 @@ public class UT_StatePlugin
     }
 
     [TestMethod]
+    public void TemporaryStorageRecordsWithMaxSizedUserKeysCanBePersisted()
+    {
+        // Mirrors TemporaryStorage.MakeRecordStorageKey / MakeValidTillStorageKey:
+        // Record    = id(4) + prefix(1) + contractId(4) + userKey(64)                = 73 bytes
+        // ValidTill = id(4) + prefix(1) + validTill(8) + contractId(4) + userKey(64) = 81 bytes
+        var id = NativeContract.TemporaryStorage.Id;
+        var userKey = new byte[ApplicationEngine.MaxStorageKeySize];
+        StorageKey recordKey = new KeyBuilder(id, 0x01, sizeof(int) + ApplicationEngine.MaxStorageKeySize)
+            .AddLittleEndian(123).Add(userKey);
+        StorageKey validTillKey = new KeyBuilder(id, 0x02, sizeof(ulong) + sizeof(int) + ApplicationEngine.MaxStorageKeySize)
+            .AddBigEndian(1_900_000_000ul).Add(recordKey.Key.Span[1..]);
+        Assert.AreEqual(73, recordKey.ToArray().Length);
+        Assert.AreEqual(81, validTillKey.ToArray().Length);
+        // Differs from recordKey only in the last user key byte, so the trie stores both under
+        // an extension node whose key is longer than the regular storage key limit.
+        var recordKey2 = new KeyBuilder(id, 0x01, sizeof(int) + ApplicationEngine.MaxStorageKeySize)
+            .AddLittleEndian(123).Add(userKey[..^1]).Add((byte)0x01);
+
+        using var changes = _system!.GetSnapshotCache();
+        changes.Add(recordKey, new StorageItem(new byte[] { 0xaa }));
+        changes.Add(recordKey2, new StorageItem(new byte[] { 0xcc }));
+        changes.Add(validTillKey, new StorageItem(new byte[] { 0xbb }));
+        StateStore.Singleton.UpdateLocalStateRootSnapshot(1, changes.GetChangeSet().ToArray());
+        StateStore.Singleton.UpdateLocalStateRoot(1);
+        using var reloaded = StateStore.Singleton.GetSnapshot();
+        CollectionAssert.AreEqual(new byte[] { 0xaa }, reloaded.Trie[recordKey.ToArray()]);
+        CollectionAssert.AreEqual(new byte[] { 0xcc }, reloaded.Trie[recordKey2.ToArray()]);
+        CollectionAssert.AreEqual(new byte[] { 0xbb }, reloaded.Trie[validTillKey.ToArray()]);
+    }
+
+    [TestMethod]
     public void FailedSnapshotPreparationDoesNotCommitPartialTrieChanges()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
