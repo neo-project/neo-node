@@ -127,16 +127,17 @@ public partial class RpcServer : IDisposable
     /// </summary>
     /// <param name="ex">The exception to unwrap</param>
     /// <returns>The unwrapped exception</returns>
-    private static Exception UnwrapException(Exception ex)
+    internal static Exception UnwrapException(Exception ex)
     {
-        if (ex is TargetInvocationException targetEx && targetEx.InnerException != null)
-            return targetEx.InnerException;
-
-        // Also handle AggregateException with a single inner exception
-        if (ex is AggregateException aggEx && aggEx.InnerExceptions.Count == 1)
-            return aggEx.InnerExceptions[0];
-
-        return ex;
+        while (true)
+        {
+            if (ex is TargetInvocationException { InnerException: { } innerException })
+                ex = innerException;
+            else if (ex is AggregateException { InnerExceptions.Count: 1 } aggEx)
+                ex = aggEx.InnerExceptions[0];
+            else
+                return ex;
+        }
     }
 
     public void Dispose()
@@ -345,32 +346,17 @@ public partial class RpcServer : IDisposable
 
             throw new RpcException(RpcError.MethodNotFound.WithData(method));
         }
-        catch (FormatException ex)
+        catch (Exception ex)
         {
-            return CreateErrorResponse(request["id"], RpcError.InvalidParams.WithData(ex.Message));
-        }
-        catch (IndexOutOfRangeException ex)
-        {
-            return CreateErrorResponse(request["id"], RpcError.InvalidParams.WithData(ex.Message));
-        }
-        catch (Exception ex) when (ex is not RpcException)
-        {
-            // Unwrap the exception to get the original error code
             var unwrapped = UnwrapException(ex);
+            var error = unwrapped is RpcException rpcException
+                ? rpcException.GetError()
+                : RpcError.InternalServerError.WithData(unwrapped.Message);
 #if DEBUG
-            return CreateErrorResponse(request["id"],
-                RpcErrorFactory.NewCustomError(unwrapped.HResult, unwrapped.Message, unwrapped.StackTrace ?? string.Empty));
-#else
-            return CreateErrorResponse(request["id"], RpcErrorFactory.NewCustomError(unwrapped.HResult, unwrapped.Message));
+            error = error.WithData(string.Join('\n', new[] { error.Data, unwrapped.StackTrace }
+                .Where(data => !string.IsNullOrEmpty(data))));
 #endif
-        }
-        catch (RpcException ex)
-        {
-#if DEBUG
-            return CreateErrorResponse(request["id"], RpcErrorFactory.NewCustomError(ex.HResult, ex.Message, ex.StackTrace ?? string.Empty));
-#else
-            return CreateErrorResponse(request["id"], ex.GetError());
-#endif
+            return CreateErrorResponse(request["id"], error);
         }
     }
 
@@ -395,13 +381,13 @@ public partial class RpcServer : IDisposable
                 }
                 catch (Exception e) when (e is not RpcException)
                 {
-                    throw new ArgumentException($"Invalid value for parameter '{param.Name}'", e);
+                    throw new RpcException(RpcError.InvalidParams.WithData($"Invalid value for parameter '{param.Name}'"));
                 }
             }
             else
             {
                 if (param.Required)
-                    throw new ArgumentException($"Required parameter '{param.Name}' is missing");
+                    throw new RpcException(RpcError.InvalidParams.WithData($"Required parameter '{param.Name}' is missing"));
                 args[i] = param.DefaultValue;
             }
         }

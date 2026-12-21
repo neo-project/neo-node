@@ -97,7 +97,7 @@ public partial class UT_RpcServer
         var response = await InvokeHandlerAsync("unsupported");
         Assert.IsTrue(response.ContainsProperty("error"));
         Assert.IsFalse(response.ContainsProperty("result"));
-        Assert.AreEqual(new NotSupportedException().HResult, (int)response["error"]!["code"]!.AsNumber());
+        Assert.AreEqual(RpcError.InternalServerError.Code, (int)response["error"]!["code"]!.AsNumber());
     }
 
     [TestMethod]

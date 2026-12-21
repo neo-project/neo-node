@@ -32,6 +32,118 @@ public class UT_RpcErrorHandling
     private NEP6Wallet _wallet;
     private WalletAccount _walletAccount;
 
+    [TestMethod]
+    public async Task InvalidHandlerParametersUseInvalidParamsCode()
+    {
+        foreach (var (method, parameters) in new (string, JArray)[]
+        {
+            ("getunclaimedgas", new JArray()),
+            ("getcontractstate", new JArray { "zz" }),
+            ("getstorage", new JArray { "GasToken", "!" })
+        })
+        {
+            var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 1,
+                ["method"] = method,
+                ["params"] = parameters
+            });
+            Assert.AreEqual(RpcError.InvalidParams.Code, response!["error"]!["code"]!.AsNumber());
+        }
+    }
+
+    [TestMethod]
+    [DataRow("faultingmethod")]
+    [DataRow("formatfailure")]
+    [DataRow("argumentfailure")]
+    [DataRow("indexfailure")]
+    [DataRow("streamfailure")]
+    [DataRow("asyncformatfailure")]
+    public async Task UnexpectedHandlerExceptionUsesInternalErrorCode(string method)
+    {
+        _rpcServer.RegisterMethods(new FaultingHandler());
+        var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = method,
+            ["params"] = new JArray()
+        });
+        Assert.AreEqual(RpcError.InternalServerError.Code, response!["error"]!["code"]!.AsNumber());
+    }
+
+    [TestMethod]
+    public async Task BlockingHandlerPreservesRpcExceptionCode()
+    {
+        _rpcServer.RegisterMethods(new FaultingHandler());
+        var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "blockingrpcfailure",
+            ["params"] = new JArray()
+        });
+
+        Assert.AreEqual(RpcError.InvalidRequest.Code, response!["error"]!["code"]!.AsNumber());
+        // The exception stored in the faulted task has never been thrown, so it has no stack trace.
+        Assert.IsNull(response["error"]!["data"]);
+    }
+
+    [TestMethod]
+    [DataRow("rpcfailure", "")]
+    [DataRow("rpcfailurewithdata", "Details")]
+    public async Task RpcExceptionPreservesErrorData(string method, string details)
+    {
+        _rpcServer.RegisterMethods(new FaultingHandler());
+        var response = await _rpcServer.ProcessRequestAsync(new DefaultHttpContext(), new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = method,
+            ["params"] = new JArray()
+        });
+        Assert.AreEqual(RpcError.InvalidRequest.Code, response!["error"]!["code"]!.AsNumber());
+#if DEBUG
+        Assert.IsNotNull(response["error"]!["data"]);
+        var data = response["error"]!["data"]!.AsString();
+        Assert.IsFalse(data.StartsWith('\n'));
+        if (details.Length > 0) Assert.StartsWith(details + "\n", data);
+#else
+        Assert.AreEqual(details, response["error"]!["data"]?.AsString() ?? string.Empty);
+#endif
+    }
+
+    private sealed class FaultingHandler
+    {
+        [RpcMethod]
+        public JToken FaultingMethod() => throw new InvalidOperationException("Unexpected failure");
+
+        [RpcMethod]
+        public JToken FormatFailure() => throw new FormatException("Invalid stored data");
+
+        [RpcMethod]
+        public JToken ArgumentFailure() => throw new ArgumentException("Internal argument error");
+
+        [RpcMethod]
+        public JToken IndexFailure() => throw new IndexOutOfRangeException();
+
+        [RpcMethod]
+        public JToken StreamFailure() => throw new EndOfStreamException();
+
+        [RpcMethod]
+        public Task<JToken> AsyncFormatFailure() => Task.FromException<JToken>(new FormatException("Invalid stored data"));
+
+        [RpcMethod]
+        public JToken RpcFailure() => throw new RpcException(RpcError.InvalidRequest);
+
+        [RpcMethod]
+        public JToken RpcFailureWithData() => throw new RpcException(RpcError.InvalidRequest.WithData("Details"));
+
+        [RpcMethod]
+        public JToken BlockingRpcFailure() => Task.FromException<JToken>(new RpcException(RpcError.InvalidRequest)).Result;
+    }
+
     [TestInitialize]
     public void TestSetup()
     {
@@ -179,15 +291,9 @@ public class UT_RpcErrorHandling
             Assert.AreEqual(RpcError.AlreadyExists.Code, error.Code);
             Assert.AreEqual(RpcError.AlreadyExists.Message, error.Message);
 
-            // Test the UnwrapException method via reflection
-            var unwrapMethod = typeof(RpcServer).GetMethod("UnwrapException",
-                BindingFlags.NonPublic | BindingFlags.Static);
-            Assert.IsNotNull(unwrapMethod, "UnwrapException method should exist");
-
-            // Invoke the UnwrapException method
-            var unwrappedException = unwrapMethod.Invoke(null, [ex]);
+            var unwrappedException = RpcServer.UnwrapException(ex);
             Assert.IsInstanceOfType<RpcException>(unwrappedException);
-            Assert.AreEqual(RpcError.AlreadyExists.Code, ((Exception)unwrappedException).HResult);
+            Assert.AreEqual(RpcError.AlreadyExists.Code, unwrappedException.HResult);
         }
     }
 
@@ -200,11 +306,6 @@ public class UT_RpcErrorHandling
             // Throw an RpcException with a specific error code
             throw new RpcException(RpcError.InvalidRequest);
         };
-
-        // Get the UnwrapException method via reflection
-        var unwrapMethod = typeof(RpcServer).GetMethod("UnwrapException",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.IsNotNull(unwrapMethod, "UnwrapException method should exist");
 
         try
         {
@@ -224,12 +325,11 @@ public class UT_RpcErrorHandling
             Assert.AreEqual(RpcError.InvalidRequest.Code, error.Code);
             Assert.AreEqual(RpcError.InvalidRequest.Message, error.Message);
 
-            // Invoke the UnwrapException method
-            var unwrappedException = unwrapMethod.Invoke(null, [ex]);
+            var unwrappedException = RpcServer.UnwrapException(ex);
 
             // Verify that the unwrapped exception is the original RpcException
             Assert.IsInstanceOfType<RpcException>(unwrappedException);
-            Assert.AreEqual(RpcError.InvalidRequest.Code, ((Exception)unwrappedException).HResult);
+            Assert.AreEqual(RpcError.InvalidRequest.Code, unwrappedException.HResult);
 
             // Verify it's the same instance as the inner exception
             Assert.AreSame(ex.InnerException, unwrappedException);
@@ -245,17 +345,11 @@ public class UT_RpcErrorHandling
         // Create an AggregateException that wraps the RpcException
         var aggregateException = new AggregateException("Aggregate exception for testing", innerException);
 
-        // Get the UnwrapException method via reflection
-        var unwrapMethod = typeof(RpcServer).GetMethod("UnwrapException",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        Assert.IsNotNull(unwrapMethod, "UnwrapException method should exist");
-
-        // Invoke the UnwrapException method
-        var unwrappedException = unwrapMethod.Invoke(null, [aggregateException]);
+        var unwrappedException = RpcServer.UnwrapException(aggregateException);
 
         // Verify that the unwrapped exception is the original RpcException
         Assert.IsInstanceOfType<RpcException>(unwrappedException);
-        Assert.AreEqual(RpcError.InvalidRequest.Code, ((Exception)unwrappedException).HResult);
+        Assert.AreEqual(RpcError.InvalidRequest.Code, unwrappedException.HResult);
 
         // Verify it's the same instance as the inner exception
         Assert.AreSame(innerException, unwrappedException);
@@ -266,8 +360,23 @@ public class UT_RpcErrorHandling
             new ArgumentException("Test argument exception"));
 
         // With multiple inner exceptions, the AggregateException should not be unwrapped
-        var multiUnwrapped = unwrapMethod.Invoke(null, [multiException]);
+        var multiUnwrapped = RpcServer.UnwrapException(multiException);
         Assert.AreSame(multiException, multiUnwrapped);
+    }
+
+    [TestMethod]
+    public void TestUnwrapExceptionWithNestedWrappers()
+    {
+        var original = new RpcException(RpcError.InvalidRequest);
+        var wrapped = new TargetInvocationException(
+            new AggregateException(
+                new TargetInvocationException(
+                    new AggregateException(original))));
+
+        Assert.AreSame(original, RpcServer.UnwrapException(wrapped));
+
+        var multiple = new AggregateException(original, new InvalidOperationException());
+        Assert.AreSame(multiple, RpcServer.UnwrapException(new TargetInvocationException(multiple)));
     }
 
     [TestMethod]

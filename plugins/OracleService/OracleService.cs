@@ -360,6 +360,12 @@ public sealed class OracleService : Plugin
                 Result = Array.Empty<byte>()
             }, oracleNodes, _system.Settings, true);
 
+            if (responseTx is null || backupTx is null)
+            {
+                PluginLogger?.Warning("Cannot build an Oracle response transaction for request {RequestId}", requestId);
+                continue;
+            }
+
             PluginLogger?.Information("Built response tx: {OriginalTxid}-({RequestId}) {ResponseTxHash}, responseCode:{ResponseCode}, result:{Result}, validUntilBlock:{ValidUntilBlock}, backupTx:{BackupTxHash}-{BackupValidUntilBlock}",
                 req.OriginalTxid, requestId, responseTx.Hash, responseCode, result.ToHexString(), responseTx.ValidUntilBlock, backupTx.Hash, backupTx.ValidUntilBlock);
 
@@ -464,8 +470,11 @@ public sealed class OracleService : Plugin
     {
         var requestTx = NativeContract.Ledger.GetTransactionState(snapshot, request.OriginalTxid);
         var n = oracleNodes.Length;
+        if (n == 0) return null;
         var m = n - (n - 1) / 3;
         var oracleSignContract = Contract.CreateMultiSigContract(m, oracleNodes);
+        if (66 * m > Witness.MaxInvocationScript || oracleSignContract.Script.Length > Witness.MaxVerificationScript)
+            return null;
         if (!SmartContract.Helper.IsMultiSigContract(oracleSignContract.Script, out var parameters))
             throw new InvalidOperationException("Invalid oracle multisignature contract.");
 
@@ -507,7 +516,7 @@ public sealed class OracleService : Plugin
         // Calculate network fee
 
         var oracleContract = NativeContract.ContractManagement.GetContract(snapshot, NativeContract.Oracle.Hash);
-        var engine = ApplicationEngine.Create(TriggerType.Verification, tx, snapshot.CloneCache(), settings: settings);
+        using var engine = ApplicationEngine.Create(TriggerType.Verification, tx, snapshot.CloneCache(), settings: settings);
         ContractMethodDescriptor md = oracleContract.Manifest.Abi.GetMethod(ContractBasicMethod.Verify, ContractBasicMethod.VerifyPCount);
         engine.LoadContract(oracleContract, md, CallFlags.None);
         if (engine.Execute() != VMState.HALT) return null;
@@ -537,6 +546,7 @@ public sealed class OracleService : Plugin
         }
         size += tx.Attributes.GetVarSize();
         tx.NetworkFee += size * feePerByte;
+        if (tx.NetworkFee > request.GasForResponse) return null;
 
         // Calcualte system fee
 

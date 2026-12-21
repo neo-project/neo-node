@@ -103,6 +103,43 @@ public class UT_StatePlugin
     }
 
     [TestMethod]
+    [DataRow("AA==")]
+    [DataRow("AP0AAQ==")]
+    public void TestVerifyProof_WithMalformedProof_UsesInvalidParams(string proof)
+    {
+        var exception = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.VerifyProof(UInt256.Zero, proof));
+        Assert.AreEqual(RpcError.InvalidParams.Code, exception.HResult);
+    }
+
+    [TestMethod]
+    public void TestUnknownRoot_UsesUnknownContract()
+    {
+        var scriptHash = UInt160.Parse(ScriptHashHex);
+        var getState = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.GetState(UInt256.Zero, scriptHash, [0x01]));
+        var getProof = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.GetProof(UInt256.Zero, scriptHash, "AQ=="));
+        Assert.AreEqual(RpcError.UnknownContract.Code, getState.HResult);
+        Assert.AreEqual(RpcError.UnknownContract.Code, getProof.HResult);
+    }
+
+    [TestMethod]
+    public void TestMissingStorageKey_UsesInvalidParams()
+    {
+        var scriptHash = UInt160.Parse(ScriptHashHex);
+        var rootHash = SetupMockContractAndStorage(scriptHash);
+        var exception = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.GetState(rootHash, scriptHash, [0xff]));
+        Assert.AreEqual(RpcError.InvalidParams.Code, exception.HResult);
+    }
+
+    [TestMethod]
+    public void TestFindStates_StartKeyOutsidePrefix_UsesInvalidParams()
+    {
+        var scriptHash = UInt160.Parse(ScriptHashHex);
+        var rootHash = SetupMockContractAndStorage(scriptHash);
+        var exception = Assert.ThrowsExactly<RpcException>(() => _statePlugin!.FindStates(rootHash, scriptHash, [0x01], [0x02]));
+        Assert.AreEqual(RpcError.InvalidParams.Code, exception.HResult);
+    }
+
+    [TestMethod]
     public void TestGetStateRoot_WithMockData_ShouldReturnStateRoot()
     {
         SetupMockStateRoot(1, UInt256.Parse(RootHashHex));
@@ -234,6 +271,37 @@ public class UT_StatePlugin
         using var reloaded = StateStore.Singleton.GetSnapshot();
         Assert.AreEqual(1u, reloaded.CurrentLocalRootIndex());
         CollectionAssert.AreEqual(bytes, reloaded.Trie[key.ToArray()]);
+    }
+
+    [TestMethod]
+    public void TemporaryStorageRecordsWithMaxSizedUserKeysCanBePersisted()
+    {
+        // Mirrors TemporaryStorage.MakeRecordStorageKey / MakeValidTillStorageKey:
+        // Record    = id(4) + prefix(1) + contractId(4) + userKey(64)                = 73 bytes
+        // ValidTill = id(4) + prefix(1) + validTill(8) + contractId(4) + userKey(64) = 81 bytes
+        var id = NativeContract.TemporaryStorage.Id;
+        var userKey = new byte[ApplicationEngine.MaxStorageKeySize];
+        StorageKey recordKey = new KeyBuilder(id, 0x01, sizeof(int) + ApplicationEngine.MaxStorageKeySize)
+            .AddLittleEndian(123).Add(userKey);
+        StorageKey validTillKey = new KeyBuilder(id, 0x02, sizeof(ulong) + sizeof(int) + ApplicationEngine.MaxStorageKeySize)
+            .AddBigEndian(1_900_000_000ul).Add(recordKey.Key.Span[1..]);
+        Assert.AreEqual(73, recordKey.ToArray().Length);
+        Assert.AreEqual(81, validTillKey.ToArray().Length);
+        // Differs from recordKey only in the last user key byte, so the trie stores both under
+        // an extension node whose key is longer than the regular storage key limit.
+        var recordKey2 = new KeyBuilder(id, 0x01, sizeof(int) + ApplicationEngine.MaxStorageKeySize)
+            .AddLittleEndian(123).Add(userKey[..^1]).Add((byte)0x01);
+
+        using var changes = _system!.GetSnapshotCache();
+        changes.Add(recordKey, new StorageItem(new byte[] { 0xaa }));
+        changes.Add(recordKey2, new StorageItem(new byte[] { 0xcc }));
+        changes.Add(validTillKey, new StorageItem(new byte[] { 0xbb }));
+        StateStore.Singleton.UpdateLocalStateRootSnapshot(1, changes.GetChangeSet().ToArray());
+        StateStore.Singleton.UpdateLocalStateRoot(1);
+        using var reloaded = StateStore.Singleton.GetSnapshot();
+        CollectionAssert.AreEqual(new byte[] { 0xaa }, reloaded.Trie[recordKey.ToArray()]);
+        CollectionAssert.AreEqual(new byte[] { 0xcc }, reloaded.Trie[recordKey2.ToArray()]);
+        CollectionAssert.AreEqual(new byte[] { 0xbb }, reloaded.Trie[validTillKey.ToArray()]);
     }
 
     [TestMethod]

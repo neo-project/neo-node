@@ -17,7 +17,12 @@ namespace Neo.Cryptography.MPTTrie;
 
 partial class Node
 {
-    public const int MaxKeyLength = (ApplicationEngine.MaxStorageKeySize + sizeof(int)) * 2;
+    /// <summary>
+    /// The maximum length of a storage key (in nibbles) that can be stored in the trie.
+    /// Regular storage keys are id(4) + key(MaxStorageKeySize), but TemporaryStorage
+    /// ValidTill records are longer: id(4) + prefix(1) + validTill(8) + contractId(4) + key(MaxStorageKeySize).
+    /// </summary>
+    public const int MaxKeyLength = (sizeof(int) + sizeof(byte) + sizeof(ulong) + sizeof(int) + ApplicationEngine.MaxStorageKeySize) * 2;
     public ReadOnlyMemory<byte> Key { get; set; } = ReadOnlyMemory<byte>.Empty;
 
     // Not null when Type is ExtensionNode, null if not ExtensionNode

@@ -4,14 +4,16 @@
 #
 set timeout 10
 
+# Match actual CLI error messages, not words in generated mnemonics.
 # Start neo-cli
 spawn dotnet out/neo-cli.dll
 
 # Expect the main input prompt
 expect {
     "neo> " { }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
 }
 
 #
@@ -21,43 +23,63 @@ send "create wallet test-wallet1.json\n"
 
 expect {
     "password:" { send "asd\n" }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
 }
 
 expect {
     "password:" { send "asd\n" }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
 }
 
 expect {
     "   Address:" { }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
+}
+
+expect {
+    "neo> " { }
+    "Error: " { exit 2 }
+    timeout { exit 1 }
+    eof { exit 1 }
 }
 
 #
-# Test 'create wallet'
+# Test 'create wallet with WIF'
 #
 send "create wallet test-wallet2.json L2ArHTuiDL4FHu4nfyhamrG8XVYB4QyRbmhj7vD6hFMB5iAMSTf6\n"
 
 expect {
     "password:" { send "asd\n" }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
 }
 
 expect {
     "password:" { send "asd\n" }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
 }
 
 expect {
     "Address: NUj249PQg9EMJfAuxKizdJwMG7GSBzYX2Y" { }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
+}
+
+expect {
+    "neo> " { }
+    "Error: " { exit 2 }
+    timeout { exit 1 }
+    eof { exit 1 }
 }
 
 #
@@ -67,8 +89,9 @@ send "list address\n"
 
 expect {
     "neo> " { }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
 }
 
 #
@@ -76,10 +99,16 @@ expect {
 #
 send "create address\n"
 
+# ConsolePercent queries the cursor position, but expect is not a terminal emulator.
 expect {
+    -exact "\033\[6n" {
+        send -- "\033\[1;1R"
+        exp_continue -continue_timer
+    }
     "neo> " { }
-    "error" { exit 2 }
+    "Error: " { exit 2 }
     timeout { exit 1 }
+    eof { exit 1 }
 }
 
 exit 0

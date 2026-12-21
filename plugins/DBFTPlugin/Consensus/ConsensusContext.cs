@@ -65,6 +65,19 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     public StoreCache Snapshot { get; private set; }
     private ECPoint _myPublicKey;
     private int _witnessSize;
+    private int _witnessSizeWithoutScript;
+    /// <summary>
+    /// Whether the witness of the block being produced has to carry its verification script. A version 0
+    /// block always carries it. A version 1 block carries it when it is the first one of the chain, or
+    /// when it is the first one signed by a new validator set: the consensus nodes of the block before it
+    /// are not the ones of the block before that. Every other version 1 block leaves it out, and the
+    /// headers of the chain carry the script for its witness instead. The headers that decide it do not
+    /// change while the block is being built, so it is read once, when the context is reset for the height.
+    /// </summary>
+    private bool _carriesVerificationScript = true;
+    // Whether blocks are of version 1 from the height being built on. A hardfork stays enabled once it
+    // is, so it is checked only until it is found enabled; starting the plugin resets this.
+    private bool _iaraEnabled;
     private readonly NeoSystem neoSystem;
     private readonly DbftSettings dbftSettings;
     private readonly ISigner _signer;
@@ -142,6 +155,22 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         }
     }
 
+    /// <summary>
+    /// Reads from the ledger whether the witness of the block being produced has to carry its verification
+    /// script, the way <see cref="_carriesVerificationScript"/> describes it: the script can be left out
+    /// when the last header that carries one carries the script this block needs. Called once per height, by
+    /// <see cref="Reset(byte)"/>, so that the size estimate and the block creation do not read the ledger
+    /// and deserialize headers over and over.
+    /// </summary>
+    private bool ReadCarriesVerificationScript()
+    {
+        if (Block.Header.Version == 0) return true;
+        Header prev = NativeContract.Ledger.GetHeader(Snapshot, Block.Header.PrevHash);
+        if (prev is null || prev.Version == 0) return true;
+        var lastWithScript = NativeContract.Ledger.GetLastHeaderWithScript(Snapshot);
+        return lastWithScript is null || lastWithScript.Witness.VerificationScript.Span.ToScriptHash() != prev.NextConsensus;
+    }
+
     public Block CreateBlock()
     {
         EnsureHeader();
@@ -155,6 +184,12 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
         }
         Block.Header.Witness = sc.GetWitnesses()[0];
         Block.Transactions = TransactionHashes.Select(p => Transactions[p]).ToArray();
+        if (!_carriesVerificationScript)
+        {
+            // The script is the one the headers of the chain carry for this block. The hash of the block
+            // does not cover the witness, so it is the same block in another form.
+            Block.Header.Witness.VerificationScript = ReadOnlyMemory<byte>.Empty;
+        }
         return Block;
     }
 
@@ -218,10 +253,13 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
             Snapshot?.Dispose();
             Snapshot = neoSystem.GetSnapshotCache();
             uint height = NativeContract.Ledger.CurrentIndex(Snapshot);
+            if (!_iaraEnabled)
+                _iaraEnabled = PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, height + 1);
             Block = new Block
             {
                 Header = new Header
                 {
+                    Version = _iaraEnabled ? 1u : 0u,
                     PrevHash = NativeContract.Ledger.CurrentHash(Snapshot),
                     MerkleRoot = null!,
                     Index = height + 1,
@@ -233,22 +271,31 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
                 },
                 Transactions = null!
             };
+            _carriesVerificationScript = ReadCarriesVerificationScript();
             TimePerBlock = neoSystem.GetTimePerBlock();
             var pv = Validators;
             Validators = NativeContract.NEO.GetNextBlockValidators(Snapshot, neoSystem.Settings.ValidatorsCount);
             if (_witnessSize == 0 || (pv != null && pv.Length != Validators.Length))
             {
-                // Compute the expected size of the witness
+                // Compute the expected size of the witness, with and without its verification script:
+                // a version 1 block leaves the script out when the consensus nodes are the ones of the
+                // block before it, and the size the consensus expects has to follow the form.
                 using ScriptBuilder sb = new(65 * M + 34 * Validators.Length + 64); // 64 is extra space
                 var buf = new byte[64];
                 for (int x = 0; x < M; x++)
                 {
                     sb.EmitPush(buf);
                 }
+                var invocation = sb.ToArray();
                 _witnessSize = new Witness
                 {
-                    InvocationScript = sb.ToArray(),
+                    InvocationScript = invocation,
                     VerificationScript = Contract.CreateMultiSigRedeemScript(M, Validators)
+                }.Size;
+                _witnessSizeWithoutScript = new Witness
+                {
+                    InvocationScript = invocation,
+                    VerificationScript = ReadOnlyMemory<byte>.Empty
                 }.Size;
             }
             MyIndex = -1;
