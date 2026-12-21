@@ -123,6 +123,13 @@ public class UT_OracleService
     }
 
     [TestMethod]
+    public void TestFilter_NullRoot()
+    {
+        // JToken.Parse returns null for a "null" body, so the filter can't be applied to it.
+        Assert.ThrowsExactly<FormatException>(() => OracleService.Filter("null", "$[-1:]"));
+    }
+
+    [TestMethod]
     public void CollectRefreshSignatures_WatchOnlyDoesNotThrow()
     {
         var wallet = TestUtils.GenerateTestWallet("pwd");
