@@ -3,12 +3,17 @@ name: .NET Core Test and Publish
 on:
   push:
     branches: [master-n3]
-  pull_request:
+  # Load PR jobs from the protected base branch; checkout steps select the untrusted merge commit.
+  pull_request_target:
   merge_group:
     types: [checks_requested]
 
 env:
   DOTNET_VERSION: 10.0.x
+
+# PR and merge-queue jobs must not receive write or OIDC permissions.
+permissions:
+  contents: read
 
 jobs:
 
@@ -20,6 +25,9 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+        persist-credentials: false
     - name: Setup .NET Core
       uses: actions/setup-dotnet@v6.1.0
       with:
@@ -44,7 +52,7 @@ jobs:
         forfiles /p tests /m *.csproj /s /c "cmd /c dotnet add @PATH package coverlet.msbuild"
         dotnet test /p:CollectCoverage=true /p:CoverletOutput='${{ github.workspace }}/TestResults/coverage/' /p:MergeWith='${{ github.workspace }}/TestResults/coverage/coverage.json' /p:CoverletOutputFormat=lcov%2cjson -m:1
     - name: Codecov
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && github.event_name == 'push'
       uses: codecov/codecov-action@v6
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
@@ -59,6 +67,9 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+        persist-credentials: false
     - name: Setup .NET Core
       uses: actions/setup-dotnet@v6.1.0
       with:
@@ -97,40 +108,20 @@ jobs:
         expect ./.github/workflows/test-neo-cli-plugins.expect "$expected_count"
 
   CheckNuGetPublish:
-    if: startsWith(github.repository, 'neo-project/') && github.base_ref == 'master-n3' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    if: startsWith(github.repository, 'neo-project/') && github.base_ref == 'master-n3' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     steps:
     - name: Checkout
       uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
+        persist-credentials: false
     - name: Setup .NET Core
       uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
-    - name: Require NUGET_USER
-      env:
-        NUGET_USER: ${{ secrets.NUGET_USER }}
-      run: |
-        if [ -z "${NUGET_USER}" ]; then
-          echo "NUGET_USER secret is missing"
-          exit 1
-        fi
-    - name: NuGet login (OIDC)
-      id: login
-      uses: NuGet/login@v1.2.0
-      with:
-        user: ${{ secrets.NUGET_USER }}
-    - name: Confirm temporary API key
-      env:
-        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-      run: |
-        if [ -z "${NUGET_API_KEY}" ]; then
-          echo "NuGet login did not return an API key"
-          exit 1
-        fi
-        echo "NuGet OIDC login succeeded."
     - name: Pack without publishing
       run: |
         set -euo pipefail
@@ -144,7 +135,7 @@ jobs:
         echo "Packed packages are ready; skip nuget.org push."
 
   Release:
-    if: github.event_name != 'merge_group' && github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
     needs: Test
     runs-on: ubuntu-latest
     permissions:
