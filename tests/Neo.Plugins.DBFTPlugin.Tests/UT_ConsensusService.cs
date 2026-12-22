@@ -292,6 +292,53 @@ public class UT_ConsensusService : TestKit
     }
 
     [TestMethod]
+    public void TestConsensusServiceRejectsNonCanonicalValidityRanges()
+    {
+        var settings = MockBlockchain.CreateDefaultSettings();
+        var consensusServiceRef = ActorOfAsTestActorRef<ConsensusService>(ConsensusService.Props(neoSystem, settings, testWallet));
+        var actor = consensusServiceRef.UnderlyingActor;
+        InvokeConsensusMethod(actor, "InitializeConsensus", (byte)0);
+        var context = GetConsensusContext(actor);
+        var blockIndex = context.Block.Index;
+        var primaryIndex = context.Block.PrimaryIndex;
+        var prepareRequest = new PrepareRequest
+        {
+            BlockIndex = blockIndex,
+            ValidatorIndex = primaryIndex,
+            ViewNumber = context.ViewNumber,
+            Version = context.Block.Version,
+            PrevHash = context.Block.PrevHash,
+            Timestamp = Math.Max(context.PrevHeader.Timestamp + 1, TimeProvider.Current.UtcNow.ToTimestampMS()),
+            TransactionHashes = Array.Empty<UInt256>()
+        };
+        var canonical = context.CreatePayload(prepareRequest);
+
+        ExtensiblePayload WithRange(uint start, uint end) => new()
+        {
+            Category = canonical.Category,
+            ValidBlockStart = start,
+            ValidBlockEnd = end,
+            Sender = canonical.Sender,
+            Data = canonical.Data,
+            Witness = canonical.Witness
+        };
+
+        foreach (var invalid in new[]
+        {
+            WithRange(1, blockIndex + 1),
+            WithRange(0, blockIndex + 1)
+        })
+        {
+            InvokeConsensusMethod(actor, "OnConsensusPayload", invalid);
+            Assert.IsFalse(context.RequestSentOrReceived);
+            Assert.IsNull(context.PreparationPayloads[primaryIndex]);
+        }
+
+        InvokeConsensusMethod(actor, "OnConsensusPayload", canonical);
+        Assert.AreSame(canonical, context.PreparationPayloads[primaryIndex]);
+    }
+
+    [TestMethod]
     public void TestConsensusServiceRoutesConsensusMessagesIntoContextState()
     {
         var settings = MockBlockchain.CreateDefaultSettings();
