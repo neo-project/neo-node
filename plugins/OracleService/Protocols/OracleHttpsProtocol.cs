@@ -29,13 +29,18 @@ class OracleHttpsProtocol : IOracleProtocol
     }
 
     internal OracleHttpsProtocol(Func<string, CancellationToken, Task<IPAddress[]>> resolve)
-        : this(new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            ConnectCallback = (context, cancellation) => ConnectAsync(context, resolve, cancellation)
-        }, resolve)
+        : this(CreateHandler(resolve), resolve)
     {
     }
+
+    internal static SocketsHttpHandler CreateHandler(Func<string, CancellationToken, Task<IPAddress[]>> resolve) => new()
+    {
+        AllowAutoRedirect = false,
+        // A proxy resolves HTTPS tunnel destinations independently and cannot use the addresses checked below.
+        // Keep restricted requests on the direct, address-pinned connection path.
+        UseProxy = OracleSettings.Default.AllowPrivateHost,
+        ConnectCallback = (context, cancellation) => ConnectAsync(context, resolve, cancellation)
+    };
 
     internal OracleHttpsProtocol(HttpMessageHandler handler, Func<string, CancellationToken, Task<IPAddress[]>> resolve = null)
     {
@@ -52,15 +57,7 @@ class OracleHttpsProtocol : IOracleProtocol
         foreach (string type in OracleSettings.Default.AllowedContentTypes)
             client.DefaultRequestHeaders.Accept.ParseAdd(type);
         client.Timeout = OracleSettings.Default.Https.Timeout;
-        if (!OracleSettings.Default.AllowPrivateHost && UsesProxy(HttpClient.DefaultProxy, new Uri("https://neo.org/")))
-            OracleService.PluginLogger?.Warning("Oracle HTTPS requests go through a proxy. The proxy resolves the destination itself, " +
-                "so the private host check runs only before each request; configure the proxy to refuse private addresses.");
     }
-
-    /// <summary>
-    /// Whether requests to <paramref name="uri"/> go through <paramref name="proxy"/> (HTTPS_PROXY / ALL_PROXY when not set in code).
-    /// </summary>
-    internal static bool UsesProxy(IWebProxy proxy, Uri uri) => proxy is not null && !proxy.IsBypassed(uri);
 
     public void Dispose()
     {
@@ -150,9 +147,7 @@ class OracleHttpsProtocol : IOracleProtocol
     /// <summary>
     /// Resolves the host again at connect time and connects only to the addresses checked here,
     /// so a DNS answer that changes after the request-level check cannot reach a private host.
-    /// Connections to a proxy are not checked here; the request-level check still applies to them.
-    /// A proxy resolves the destination host itself, so this pinning does not cover proxied requests:
-    /// when HTTPS_PROXY or ALL_PROXY is set, the proxy has to refuse private addresses (Configure logs a warning).
+    /// Proxy use is disabled when private hosts are forbidden, so restricted requests always use this pinned path.
     /// </summary>
     private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context,
         Func<string, CancellationToken, Task<IPAddress[]>> resolve, CancellationToken cancellation)
