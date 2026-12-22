@@ -127,6 +127,11 @@ public class UT_OracleService
     {
         // JToken.Parse returns null for a "null" body, so the filter can't be applied to it.
         Assert.ThrowsExactly<FormatException>(() => OracleService.Filter("null", "$[-1:]"));
+        Assert.ThrowsExactly<FormatException>(() => OracleService.Filter(" \t\r\nnull\n", "$.a"));
+
+        // Without a filter, a literal "null" body is passed through unchanged.
+        Assert.AreEqual("null", OracleService.Filter("null", string.Empty).ToStrictUtf8String());
+        Assert.AreEqual("null", OracleService.Filter("null", null!).ToStrictUtf8String());
     }
 
     [TestMethod]
@@ -499,6 +504,65 @@ public class UT_OracleService
         }
     }
 
+    [TestMethod]
+    public async Task ProcessRequestAsync_NullRootWithFilter_BuildsErrorResponse()
+    {
+        using var snapshot = GetTestSnapshotCache();
+        using var oracle = new OracleService { _system = s_theNeoSystem };
+        oracle.protocols["https"] = new TrackingProtocol { ResponseBody = "null" };
+
+        var nodes = new[]
+        {
+            s_walletAccount.GetKey().PublicKey,
+            new KeyPair(Enumerable.Repeat((byte)2, 32).ToArray()).PublicKey
+        }.OrderBy(p => p).ToArray();
+        uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
+        var roleKey = new KeyBuilder(NativeContract.RoleManagement.Id, (byte)Role.Oracle).AddBigEndian(height);
+        var roleNodes = new Neo.VM.Types.Array(nodes.Select(p => (Neo.VM.Types.StackItem)p.ToArray()));
+        snapshot.Add(roleKey, new StorageItem(BinarySerializer.Serialize(roleNodes, ExecutionEngineLimits.Default)));
+
+        const string url = "https://example.invalid/null-json";
+        snapshot.Add(NativeContract.Ledger.CreateStorageKey(11, UInt256.Zero), new(new TransactionState
+        {
+            BlockIndex = 1,
+            Transaction = new() { Signers = [], Attributes = [], ValidUntilBlock = 1, Witnesses = [] }
+        }));
+
+        var request = new OracleRequest
+        {
+            OriginalTxid = UInt256.Zero,
+            GasForResponse = 100_000_000,
+            Url = url,
+            Filter = "$[-1:]",
+            CallbackContract = UInt160.Zero,
+            CallbackMethod = "callback",
+            UserData = []
+        };
+        snapshot.Add(new KeyBuilder(NativeContract.Oracle.Id, 7).AddBigEndian(1UL), new StorageItem(request));
+        snapshot.Add(new KeyBuilder(NativeContract.Oracle.Id, 6).Add(Crypto.Hash160(url.ToStrictUtf8Bytes())),
+            new StorageItem(BinarySerializer.Serialize(new Neo.VM.Types.Array { 1 }, ExecutionEngineLimits.Default)));
+
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(OracleService).GetField("wallet", flags)!.SetValue(oracle, s_wallet);
+        var processRequest = typeof(OracleService).GetMethod("ProcessRequestAsync", flags)!;
+        await (Task)processRequest.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
+
+        var pendingQueue = (IDictionary)typeof(OracleService).GetField("pendingQueue", flags)!.GetValue(oracle)!;
+        Assert.IsTrue(pendingQueue.Contains(1UL));
+        var taskObj = pendingQueue[1UL]!;
+        var tx = (Transaction)taskObj.GetType().GetField("Tx")!.GetValue(taskObj)!;
+        var attr = tx.GetAttribute<OracleResponse>();
+        Assert.IsNotNull(attr);
+        Assert.AreEqual(OracleResponseCode.Error, attr.Code);
+        Assert.AreEqual(0, attr.Result.Length);
+
+        var processUrl = typeof(OracleService).GetMethod("ProcessUrlAsync", flags)!;
+        var (badUriCode, _) = await (Task<(OracleResponseCode, string)>)processUrl.Invoke(oracle, ["://bad", CancellationToken.None])!;
+        Assert.AreEqual(OracleResponseCode.Error, badUriCode);
+        var (badProtoCode, _) = await (Task<(OracleResponseCode, string)>)processUrl.Invoke(oracle, ["ftp://example.invalid/data", CancellationToken.None])!;
+        Assert.AreEqual(OracleResponseCode.ProtocolNotSupported, badProtoCode);
+    }
+
     private static void StopOracle(OracleService oracle)
     {
         oracle.OnStop();
@@ -507,6 +571,7 @@ public class UT_OracleService
     private sealed class TrackingProtocol : IOracleProtocol
     {
         public bool Disposed { get; private set; }
+        public string ResponseBody { get; init; } = string.Empty;
 
         public void Configure()
         {
@@ -519,7 +584,7 @@ public class UT_OracleService
 
         public Task<(OracleResponseCode, string)> ProcessAsync(Uri uri, CancellationToken cancellation)
         {
-            return Task.FromResult((OracleResponseCode.Success, string.Empty));
+            return Task.FromResult((OracleResponseCode.Success, ResponseBody));
         }
     }
 }
