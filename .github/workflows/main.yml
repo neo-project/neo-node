@@ -3,8 +3,7 @@ name: .NET Core Test and Publish
 on:
   push:
     branches: [master-n3]
-  # Load PR jobs from the protected base branch; checkout steps select the untrusted merge commit.
-  pull_request_target:
+  pull_request:
   merge_group:
     types: [checks_requested]
 
@@ -26,7 +25,6 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v7.0.1
       with:
-        ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
         persist-credentials: false
     - name: Setup .NET Core
       uses: actions/setup-dotnet@v6.1.0
@@ -68,7 +66,6 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v7.0.1
       with:
-        ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
         persist-credentials: false
     - name: Setup .NET Core
       uses: actions/setup-dotnet@v6.1.0
@@ -108,7 +105,7 @@ jobs:
         expect ./.github/workflows/test-neo-cli-plugins.expect "$expected_count"
 
   CheckNuGetPublish:
-    if: startsWith(github.repository, 'neo-project/') && github.base_ref == 'master-n3' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository))
+    if: startsWith(github.repository, 'neo-project/') && github.base_ref == 'master-n3' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -116,7 +113,6 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v7.0.1
       with:
-        ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
         persist-credentials: false
     - name: Setup .NET Core
       uses: actions/setup-dotnet@v6.1.0
