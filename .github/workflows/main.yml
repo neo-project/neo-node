@@ -19,9 +19,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7.0.1
     - name: Setup .NET Core
-      uses: actions/setup-dotnet@v5
+      uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Check format
@@ -58,9 +58,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7.0.1
     - name: Setup .NET Core
-      uses: actions/setup-dotnet@v5
+      uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Build CLI
@@ -96,6 +96,53 @@ jobs:
         done
         expect ./.github/workflows/test-neo-cli-plugins.expect "$expected_count"
 
+  CheckNuGetPublish:
+    if: startsWith(github.repository, 'neo-project/') && github.base_ref == 'master-n3' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7.0.1
+    - name: Setup .NET Core
+      uses: actions/setup-dotnet@v6.1.0
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+    - name: Require NUGET_USER
+      env:
+        NUGET_USER: ${{ secrets.NUGET_USER }}
+      run: |
+        if [ -z "${NUGET_USER}" ]; then
+          echo "NUGET_USER secret is missing"
+          exit 1
+        fi
+    - name: NuGet login (OIDC)
+      id: login
+      uses: NuGet/login@v1.2.0
+      with:
+        user: ${{ secrets.NUGET_USER }}
+    - name: Confirm temporary API key
+      env:
+        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      run: |
+        if [ -z "${NUGET_API_KEY}" ]; then
+          echo "NuGet login did not return an API key"
+          exit 1
+        fi
+        echo "NuGet OIDC login succeeded."
+    - name: Pack without publishing
+      run: |
+        set -euo pipefail
+        dotnet pack -o out -c Release
+        # src/* stays unpackable (CLI/GUI). ConsoleService is the library package and must be packed on its own.
+        dotnet pack src/Neo.ConsoleService/Neo.ConsoleService.csproj -c Release -o out -p:IsPackable=true
+        for csproj in plugins/*/*.csproj; do
+          dotnet pack "$csproj" -c Release -o out
+        done
+        ls out/*.nupkg
+        echo "Packed packages are ready; skip nuget.org push."
+
   Release:
     if: github.event_name != 'merge_group' && github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
     needs: Test
@@ -106,7 +153,7 @@ jobs:
       packages: write
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7.0.1
     - name: Get version
       id: get_version
       run: |
@@ -140,7 +187,7 @@ jobs:
         fi
     - name: Setup .NET Core
       if: steps.check_tag.outputs.statusCode == '404'
-      uses: actions/setup-dotnet@v5
+      uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Install zip tool
