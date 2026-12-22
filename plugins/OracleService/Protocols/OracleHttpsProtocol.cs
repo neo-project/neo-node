@@ -29,9 +29,7 @@ class OracleHttpsProtocol : IOracleProtocol
     }
 
     internal OracleHttpsProtocol(Func<string, CancellationToken, Task<IPAddress[]>> resolve)
-        : this(CreateHandler(resolve), resolve)
-    {
-    }
+        : this(CreateHandler(resolve), resolve) { }
 
     internal static SocketsHttpHandler CreateHandler(Func<string, CancellationToken, Task<IPAddress[]>> resolve) => new()
     {
