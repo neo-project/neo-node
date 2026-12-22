@@ -41,6 +41,7 @@ using RestServer.Authentication;
 using System.Net.Mime;
 using System.Net.Security;
 using System.Numerics;
+using System.Security.Claims;
 using System.Threading.RateLimiting;
 
 namespace Neo.Plugins.RestServer;
@@ -148,7 +149,7 @@ internal class RestWebServer
                     {
                         options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
                             RateLimitPartition.GetFixedWindowLimiter(
-                                partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? httpContext.Request.Headers.Host.ToString(),
+                                partitionKey: GetRateLimitPartitionKey(httpContext),
                                 factory: partition => new FixedWindowRateLimiterOptions
                                 {
                                     AutoReplenishment = true,
@@ -379,13 +380,6 @@ internal class RestWebServer
 
                 #endregion
 
-                #region Forward Headers
-
-                if (_settings.EnableForwardedHeaders)
-                    services.Configure<ForwardedHeadersOptions>(options => options.ForwardedHeaders = ForwardedHeaders.All);
-
-                #endregion
-
                 #region Compression
 
                 if (_settings.EnableCompression)
@@ -438,6 +432,14 @@ internal class RestWebServer
                     });
                 });
 
+                if (_settings.EnableForwardedHeaders)
+                {
+                    app.UseForwardedHeaders(CreateForwardedHeadersOptions(_settings));
+                }
+
+                if (_settings.EnableBasicAuthentication)
+                    app.UseAuthentication();
+
                 if (_settings.EnableRateLimiting)
                 {
                     app.UseRateLimiter();
@@ -448,22 +450,8 @@ internal class RestWebServer
                 if (_settings.EnableCors)
                     app.UseCors("All");
 
-                if (_settings.EnableForwardedHeaders)
-                {
-                    var forwardedHeaderOptions = new ForwardedHeadersOptions
-                    {
-                        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
-                    };
-                    forwardedHeaderOptions.KnownIPNetworks.Clear();
-                    forwardedHeaderOptions.KnownProxies.Clear();
-                    app.UseForwardedHeaders(forwardedHeaderOptions);
-                }
-
                 if (_settings.EnableCompression)
                     app.UseResponseCompression();
-
-                if (_settings.EnableBasicAuthentication)
-                    app.UseAuthentication();
 
                 app.UseExceptionHandler(config =>
                     config.Run(async context =>
@@ -509,5 +497,37 @@ internal class RestWebServer
             });
         }).Build();
         _host.Start();
+    }
+
+    internal static ForwardedHeadersOptions CreateForwardedHeadersOptions(RestServerSettings settings)
+    {
+        var options = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+        };
+
+        foreach (var proxy in settings.TrustedProxies)
+            options.KnownProxies.Add(proxy);
+
+        foreach (var network in settings.TrustedNetworks)
+            options.KnownIPNetworks.Add(network);
+
+        return options;
+    }
+
+    internal static string GetRateLimitPartitionKey(HttpContext httpContext)
+    {
+        if (httpContext.User.Identity?.IsAuthenticated == true)
+        {
+            var userId = httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (!string.IsNullOrEmpty(userId))
+                return $"user:{userId}";
+        }
+
+        var remoteAddress = httpContext.Connection.RemoteIpAddress;
+        if (remoteAddress?.IsIPv4MappedToIPv6 == true)
+            remoteAddress = remoteAddress.MapToIPv4();
+
+        return $"ip:{remoteAddress?.ToString() ?? "unknown"}";
     }
 }

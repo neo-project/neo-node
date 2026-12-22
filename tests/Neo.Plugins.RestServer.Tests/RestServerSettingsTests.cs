@@ -67,4 +67,35 @@ public class RestServerSettingsTests
         Assert.AreEqual(user, RestServerSettings.Current.RestUser);
         Assert.AreEqual(password, RestServerSettings.Current.RestPass);
     }
+
+    [TestMethod]
+    public void Load_AcceptsTrustedForwarderSettings()
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson("""
+            {
+                "TrustedProxies": ["192.0.2.10"],
+                "TrustedNetworks": ["198.51.100.0/24"]
+            }
+            """);
+
+        RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
+
+        CollectionAssert.AreEqual(
+            new[] { IPAddress.Parse("192.0.2.10") },
+            RestServerSettings.Current.TrustedProxies);
+        CollectionAssert.AreEqual(
+            new[] { IPNetwork.Parse("198.51.100.0/24") },
+            RestServerSettings.Current.TrustedNetworks);
+    }
+
+    [TestMethod]
+    [DataRow("{ \"TrustedProxies\": [\"not-an-address\"] }")]
+    [DataRow("{ \"TrustedNetworks\": [\"not-a-network\"] }")]
+    public void Load_RejectsInvalidTrustedForwarderSettings(string settingsJson)
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            RestServerSettings.Load(configuration.GetSection("PluginConfiguration")));
+    }
 }

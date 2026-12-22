@@ -15,6 +15,8 @@
     "EnableCompression": true,
     "CompressionLevel": "SmallestSize",
     "EnableForwardedHeaders": false,
+    "TrustedProxies": [],
+    "TrustedNetworks": [],
     "EnableSwagger": true,
     "MaxPageSize": 50,
     "MaxEnumerationItems": 1000,
