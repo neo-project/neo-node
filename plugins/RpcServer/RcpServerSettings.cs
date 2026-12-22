@@ -31,6 +31,9 @@ class RpcServerSettings : IPluginSettings
 
 public record RpcServersSettings
 {
+    internal const int MaxBatchSizeLimit = 10;
+    internal const int MaxInvokeResultSize = 100 * 1024;
+
     public IPAddress BindAddress { get; init; } = IPAddress.Loopback;
     public ushort Port { get; init; } = 10332;
     public string SslCert { get; init; } = string.Empty;
@@ -38,17 +41,19 @@ public record RpcServersSettings
     public string[] TrustedAuthorities { get; init; } = [];
     public int MaxConcurrentConnections { get; init; } = 40;
     public int MaxRequestBodySize { get; init; } = 1 * 1024 * 1024;
-    public int MaxBatchSize { get; init; } = 10;
+    public int MaxBatchSize { get; init; } = MaxBatchSizeLimit;
     public int MaxItemResponseSize { get; init; } = Transaction.MaxTransactionSize;
     public bool AllowDiagnostic { get; init; } = false;
     /// <summary>
-    /// Optional aggregate size limit for invoke result stack items.
+    /// Aggregate size limit for invoke result stack items. Values above
+    /// <see cref="MaxInvokeResultSize"/> are capped by the serializer.
     /// </summary>
-    public int MaxResultStackSize { get; init; } = int.MaxValue;
+    public int MaxResultStackSize { get; init; } = MaxInvokeResultSize;
     /// <summary>
-    /// Optional aggregate size limit for invoke notification states.
+    /// Aggregate size limit for invoke notification states. Values above
+    /// <see cref="MaxInvokeResultSize"/> are capped by the serializer.
     /// </summary>
-    public int MaxNotificationsSize { get; init; } = int.MaxValue;
+    public int MaxNotificationsSize { get; init; } = MaxInvokeResultSize;
     public string RpcUser { get; init; } = string.Empty;
     public string RpcPass { get; init; } = string.Empty;
     public bool EnableCors { get; init; } = true;

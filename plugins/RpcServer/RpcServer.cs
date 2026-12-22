@@ -288,13 +288,14 @@ public partial class RpcServer : IDisposable
         }
         else if (request is JArray array)
         {
+            var maxBatchSize = Math.Min(settings.MaxBatchSize, RpcServersSettings.MaxBatchSizeLimit);
             if (array.Count == 0)
             {
                 response = CreateErrorResponse(null, RpcError.InvalidRequest);
             }
-            else if (array.Count > settings.MaxBatchSize)
+            else if (array.Count > maxBatchSize)
             {
-                response = CreateErrorResponse(null, RpcError.InvalidRequest.WithData($"Batch size exceeds the maximum of {settings.MaxBatchSize}."));
+                response = CreateErrorResponse(null, RpcError.InvalidRequest.WithData($"Batch size exceeds the maximum of {maxBatchSize}."));
             }
             else
             {

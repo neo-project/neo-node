@@ -15,13 +15,14 @@ using Neo.SmartContract;
 using Neo.SmartContract.Iterators;
 using Neo.VM;
 using Neo.VM.Types;
+using System.Text;
 
 namespace Neo.Plugins.RpcServer;
 
 internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSize, int maxStackSize, int maxNotificationsSize)
 {
-    private int remainingStackSize = maxStackSize;
-    private int remainingNotificationsSize = maxNotificationsSize;
+    private int remainingStackSize = Math.Min(maxStackSize, RpcServersSettings.MaxInvokeResultSize);
+    private int remainingNotificationsSize = Math.Min(maxNotificationsSize, RpcServersSettings.MaxInvokeResultSize);
 
     public JArray Notifications(IEnumerable<NotifyEventArgs> notifications)
     {
@@ -39,7 +40,8 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
             }
             catch (Exception ex)
             {
-                result.Add("error: " + ex.Message);
+                if (!AddError(result, ex, ref remainingNotificationsSize))
+                    break;
             }
         }
         return result;
@@ -56,7 +58,8 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
             }
             catch (Exception ex)
             {
-                result.Add("error: " + ex.Message);
+                if (!AddError(result, ex, ref remainingStackSize))
+                    break;
             }
         }
         return result;
@@ -84,6 +87,16 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
             }
         }
         return result;
+    }
+
+    private static bool AddError(JArray result, Exception exception, ref int remainingSize)
+    {
+        var error = "error: " + exception.Message;
+        result.Add(error);
+        // Include the JSON quotes and a potential array delimiter in the aggregate budget.
+        var errorSize = Encoding.UTF8.GetByteCount(error) + 3L;
+        remainingSize = remainingSize <= errorSize ? 0 : remainingSize - (int)errorSize;
+        return remainingSize > 0;
     }
 
     private JObject ToJson(StackItem item, ref int remainingSize)
