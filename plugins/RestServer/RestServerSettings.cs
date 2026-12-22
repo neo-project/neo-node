@@ -26,6 +26,7 @@ public class RestServerSettings
     public IPAddress BindAddress { get; init; } = IPAddress.None;
     public uint Port { get; init; }
     public uint KeepAliveTimeout { get; init; }
+    public string[] AllowedHosts { get; init; } = [];
     public string? SslCertFile { get; init; }
     public string? SslCertPassword { get; init; }
     public string[] TrustedAuthorities { get; init; } = [];
@@ -60,6 +61,7 @@ public class RestServerSettings
         BindAddress = IPAddress.Loopback,
         Port = 10339u,
         KeepAliveTimeout = 120u,
+        AllowedHosts = ["localhost", "127.0.0.1", "[::1]"],
         SslCertFile = "",
         SslCertPassword = "",
         TrustedAuthorities = Array.Empty<string>(),
@@ -144,6 +146,7 @@ public class RestServerSettings
             BindAddress = IPAddress.Parse(section.GetValue(nameof(BindAddress), Default.BindAddress.ToString())),
             Port = section.GetValue(nameof(Port), Default.Port),
             KeepAliveTimeout = section.GetValue(nameof(KeepAliveTimeout), Default.KeepAliveTimeout),
+            AllowedHosts = section.GetSection(nameof(AllowedHosts))?.Get<string[]>() ?? Default.AllowedHosts,
             SslCertFile = section.GetValue(nameof(SslCertFile), Default.SslCertFile),
             SslCertPassword = section.GetValue(nameof(SslCertPassword), Default.SslCertPassword),
             TrustedAuthorities = section.GetSection(nameof(TrustedAuthorities))?.Get<string[]>() ?? Default.TrustedAuthorities,
@@ -169,6 +172,12 @@ public class RestServerSettings
             RateLimitQueueLimit = section.GetValue(nameof(RateLimitQueueLimit), Default.RateLimitQueueLimit),
             JsonSerializerSettings = Default.JsonSerializerSettings,
         };
+
+        if (settings.AllowedHosts.Length == 0 ||
+            settings.AllowedHosts.Any(host => string.IsNullOrWhiteSpace(host) || host == "*"))
+        {
+            throw new InvalidOperationException("Host filtering requires at least one specific allowed host.");
+        }
 
         if (settings.EnableBasicAuthentication &&
             (string.IsNullOrWhiteSpace(settings.RestUser) || string.IsNullOrWhiteSpace(settings.RestPass)))

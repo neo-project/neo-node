@@ -30,6 +30,20 @@ public class RestServerSettingsTests
     }
 
     [TestMethod]
+    public void ShippedConfiguration_AllowsOnlyLoopbackHosts()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "RestServer.json"))
+            .Build();
+
+        RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
+
+        CollectionAssert.AreEquivalent(
+            new[] { "localhost", "127.0.0.1", "[::1]" },
+            RestServerSettings.Current.AllowedHosts);
+    }
+
+    [TestMethod]
     [DataRow("{}", "127.0.0.1")]
     [DataRow("{ \"Port\": 1234 }", "127.0.0.1")]
     [DataRow("{ \"BindAddress\": \"0.0.0.0\" }", "0.0.0.0")]
@@ -38,6 +52,31 @@ public class RestServerSettingsTests
         var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);
         RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
         Assert.AreEqual(IPAddress.Parse(expectedAddress), RestServerSettings.Current.BindAddress);
+    }
+
+    [TestMethod]
+    public void Load_AcceptsSpecificAllowedHosts()
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson(
+            "{ \"AllowedHosts\": [\"node.example.com\"] }");
+
+        RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
+
+        CollectionAssert.AreEqual(
+            new[] { "node.example.com" },
+            RestServerSettings.Current.AllowedHosts);
+    }
+
+    [TestMethod]
+    [DataRow("{ \"AllowedHosts\": [] }")]
+    [DataRow("{ \"AllowedHosts\": [\"\"] }")]
+    [DataRow("{ \"AllowedHosts\": [\"*\"] }")]
+    public void Load_RejectsUnrestrictedAllowedHosts(string settingsJson)
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            RestServerSettings.Load(configuration.GetSection("PluginConfiguration")));
     }
 
     [TestMethod]
