@@ -355,7 +355,8 @@ public class UT_ConsensusService : TestKit
             ValidBlockStart = 0,
             ValidBlockEnd = message.BlockIndex,
             Sender = sender,
-            Data = message.ToArray()
+            Data = message.ToArray(),
+            Witness = new Witness()
         };
 
         var futureMessage = new RecoveryRequest
