@@ -62,11 +62,6 @@ internal static class ModelExtensions
             Symbol = nep11.Symbol,
             Decimals = nep11.Decimals,
             TotalSupply = nep11.TotalSupply().Value,
-            Tokens = nep11.Tokens().Select(s => new
-            {
-                Key = s,
-                Value = nep11.Properties(s),
-            }).ToDictionary(key => Convert.ToHexString(key.Key), value => value.Value),
         };
 
     public static ProtocolSettingsModel ToModel(this ProtocolSettings protocolSettings) =>

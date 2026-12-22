@@ -173,6 +173,64 @@ public class TokensController : ControllerBase
     }
 
     /// <summary>
+    /// Gets a bounded page of token identifiers and properties for a Nep-11 contract.
+    /// </summary>
+    /// <param name="sAddressHash" example="0xed7cc6f5f2dd842d384f254bc0c2d58fb69a4761">Nep-11 ScriptHash</param>
+    /// <param name="page" example="1">Page</param>
+    /// <param name="size" example="50">Page Size</param>
+    /// <returns>A bounded array of Nep-11 token properties.</returns>
+    /// <response code="204">No more pages.</response>
+    /// <response code="200">Successful</response>
+    /// <response code="400">An error occurred. See Response for details.</response>
+    [HttpGet("nep-11/{scripthash:required}/tokens", Name = "GetNep11ContractTokens")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status200OK, Type = typeof(NEP11TokenPropertiesModel[]))]
+    public IActionResult GetNEP11Tokens(
+        [FromRoute(Name = "scripthash")]
+        UInt160 sAddressHash,
+        [FromQuery]
+        int page = 1,
+        [FromQuery]
+        int size = 50)
+    {
+        var offset = EnumerationPage.GetOffset(page, size);
+        var contract = NativeContract.ContractManagement.GetContract(_neoSystem.StoreView, sAddressHash) ??
+            throw new ContractNotFoundException(sAddressHash);
+        if (ContractHelper.IsNep11Supported(contract) == false)
+            throw new Nep11NotSupportedException(sAddressHash);
+
+        try
+        {
+            var cancellationToken = HttpContext.RequestAborted;
+            var token = new NEP11Token(_neoSystem, sAddressHash);
+            var tokenIds = token.Tokens(offset, size, cancellationToken).ToArray();
+            if (tokenIds.Length == 0)
+                return NoContent();
+
+            var remainingGas = RestServerSettings.Current.MaxGasInvoke;
+            var results = new List<NEP11TokenPropertiesModel>(tokenIds.Length);
+            foreach (var tokenId in tokenIds)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                results.Add(new()
+                {
+                    TokenId = Convert.ToHexString(tokenId),
+                    Properties = token.Properties(tokenId, ref remainingGas, cancellationToken),
+                });
+            }
+            return Ok(results);
+        }
+        catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            throw new Nep11NotSupportedException(sAddressHash);
+        }
+    }
+
+    /// <summary>
     /// Gets the balance of the Nep-11 contract by an address.
     /// </summary>
     /// <param name="sAddressHash" example="0xed7cc6f5f2dd842d384f254bc0c2d58fb69a4761">Nep-11 ScriptHash</param>
