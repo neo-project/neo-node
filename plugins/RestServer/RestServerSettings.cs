@@ -174,7 +174,7 @@ public class RestServerSettings
         };
 
         if (settings.AllowedHosts.Length == 0 ||
-            settings.AllowedHosts.Any(host => string.IsNullOrWhiteSpace(host) || host == "*"))
+            settings.AllowedHosts.Any(host => string.IsNullOrWhiteSpace(host) || host is "*" or "0.0.0.0" or "[::]"))
         {
             throw new InvalidOperationException("Host filtering requires at least one specific allowed host.");
         }

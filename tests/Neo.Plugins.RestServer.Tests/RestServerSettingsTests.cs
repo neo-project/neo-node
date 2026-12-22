@@ -71,6 +71,9 @@ public class RestServerSettingsTests
     [DataRow("{ \"AllowedHosts\": [] }")]
     [DataRow("{ \"AllowedHosts\": [\"\"] }")]
     [DataRow("{ \"AllowedHosts\": [\"*\"] }")]
+    [DataRow("{ \"AllowedHosts\": [\"0.0.0.0\"] }")]
+    [DataRow("{ \"AllowedHosts\": [\"[::]\"] }")]
+    [DataRow("{ \"AllowedHosts\": [\"localhost\", \"0.0.0.0\"] }")]
     public void Load_RejectsUnrestrictedAllowedHosts(string settingsJson)
     {
         var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);

@@ -33,6 +33,17 @@ public class HostFilteringTests
     }
 
     [TestMethod]
+    public async Task HostFiltering_RejectsEmptyHost()
+    {
+        using var host = CreateHost();
+
+        var result = await host.GetTestServer().SendAsync(
+            context => context.Request.Host = new HostString(string.Empty), CancellationToken.None);
+
+        Assert.AreEqual(StatusCodes.Status400BadRequest, result.Response.StatusCode);
+    }
+
+    [TestMethod]
     [DataRow("localhost:10339")]
     [DataRow("127.0.0.1:10339")]
     [DataRow("[::1]:10339")]
@@ -67,8 +78,7 @@ public class HostFilteringTests
             .ConfigureWebHost(builder => builder
                 .UseTestServer()
                 .ConfigureServices(services =>
-                    services.AddHostFiltering(options => options.AllowedHosts =
-                        allowedHosts ?? RestServerSettings.Default.AllowedHosts))
+                    RestWebServer.AddHostFiltering(services, allowedHosts ?? RestServerSettings.Default.AllowedHosts))
                 .Configure(app =>
                 {
                     app.UseHostFiltering();
