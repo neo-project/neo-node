@@ -262,11 +262,8 @@ public partial class UT_RpcServer
         StringAssert.Contains(rejected["error"]["message"].AsString(), "maximum of 2");
         Assert.IsNull(rejected["id"]);
 
-        _rpcServer.UpdateSettings(_rpcServerSettings with { MaxBatchSize = int.MaxValue });
-        var hardLimitRejected = await PostBatchAsync(RpcServersSettings.MaxBatchSizeLimit + 1);
-        Assert.AreEqual(RpcError.InvalidRequest.Code, hardLimitRejected["error"]["code"].AsNumber());
-        StringAssert.Contains(hardLimitRejected["error"]["message"].AsString(), "maximum of 10");
-        Assert.IsNull(hardLimitRejected["id"]);
+        _rpcServer.UpdateSettings(_rpcServerSettings with { MaxBatchSize = 11 });
+        Assert.HasCount(11, (JArray)await PostBatchAsync(11));
     }
 
     [TestMethod]

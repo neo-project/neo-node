@@ -196,9 +196,8 @@ public partial class UT_RpcServer
         var limitedStack = (JArray)limitedResult["stack"];
 
         Assert.AreEqual(nameof(VMState.HALT), limitedResult["state"].AsString());
-        Assert.HasCount(2, limitedStack);
+        Assert.HasCount(1, limitedStack);
         Assert.AreEqual(nameof(ByteString), limitedStack[0]["type"].AsString());
-        Assert.AreEqual("error: Max size reached.", limitedStack[1].AsString());
     }
 
     [TestMethod]

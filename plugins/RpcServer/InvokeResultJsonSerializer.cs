@@ -15,34 +15,33 @@ using Neo.SmartContract;
 using Neo.SmartContract.Iterators;
 using Neo.VM;
 using Neo.VM.Types;
-using System.Text;
 
 namespace Neo.Plugins.RpcServer;
 
 internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSize, int maxStackSize, int maxNotificationsSize)
 {
-    private int remainingStackSize = Math.Min(maxStackSize, RpcServersSettings.MaxInvokeResultSize);
-    private int remainingNotificationsSize = Math.Min(maxNotificationsSize, RpcServersSettings.MaxInvokeResultSize);
+    private int remainingStackSize = maxStackSize;
+    private int remainingNotificationsSize = maxNotificationsSize;
 
     public JArray Notifications(IEnumerable<NotifyEventArgs> notifications)
     {
         JArray result = [];
         foreach (var notification in notifications)
         {
-            try
+            var state = SerializeItem(notification.State, result.Count, ref remainingNotificationsSize);
+            if (state is JObject)
             {
                 result.Add(new JObject
                 {
                     ["eventname"] = notification.EventName,
                     ["contract"] = notification.ScriptHash.ToString(),
-                    ["state"] = ToJson(notification.State, ref remainingNotificationsSize)
+                    ["state"] = state
                 });
             }
-            catch (Exception ex)
-            {
-                if (!AddError(result, ex, ref remainingNotificationsSize))
-                    break;
-            }
+            else if (state is not null)
+                result.Add(state);
+            if (remainingNotificationsSize <= 0)
+                break;
         }
         return result;
     }
@@ -52,15 +51,11 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
         JArray result = [];
         foreach (var item in stack)
         {
-            try
-            {
-                result.Add(ToJson(item, ref remainingStackSize));
-            }
-            catch (Exception ex)
-            {
-                if (!AddError(result, ex, ref remainingStackSize))
-                    break;
-            }
+            var value = SerializeItem(item, result.Count, ref remainingStackSize);
+            if (value is not null)
+                result.Add(value);
+            if (remainingStackSize <= 0)
+                break;
         }
         return result;
     }
@@ -89,33 +84,39 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
         return result;
     }
 
-    private static bool AddError(JArray result, Exception exception, ref int remainingSize)
-    {
-        var error = "error: " + exception.Message;
-        result.Add(error);
-        // Include the JSON quotes and a potential array delimiter in the aggregate budget.
-        var errorSize = Encoding.UTF8.GetByteCount(error) + 3L;
-        remainingSize = remainingSize <= errorSize ? 0 : remainingSize - (int)errorSize;
-        return remainingSize > 0;
-    }
-
-    private JObject ToJson(StackItem item, ref int remainingSize)
+    private JToken? SerializeItem(StackItem item, int count, ref int remainingSize)
     {
         if (remainingSize <= 0)
-            throw new InvalidOperationException("Max size reached.");
+            return null;
 
-        // Only commit the aggregate budget after a successful serialization.
         var itemBudget = Math.Min(maxItemSize, remainingSize);
         var available = itemBudget;
-        var json = item.ToJson(null, ref available);
-        remainingSize -= itemBudget - available;
-        if (item is InteropInterface interopInterface && interopInterface.GetInterface<object>() is IIterator iterator)
+        try
         {
-            Guid id = Guid.NewGuid();
-            session.Iterators.Add(id, iterator);
-            json["interface"] = nameof(IIterator);
-            json["id"] = id.ToString();
+            var json = item.ToJson(null, ref available);
+            if (item is InteropInterface interopInterface && interopInterface.GetInterface<object>() is IIterator iterator)
+            {
+                Guid id = Guid.NewGuid();
+                session.Iterators.Add(id, iterator);
+                json["interface"] = nameof(IIterator);
+                json["id"] = id.ToString();
+            }
+            remainingSize -= itemBudget - available;
+            return json;
         }
-        return json;
+        catch (Exception ex)
+        {
+            JToken error = "error: " + ex.Message;
+            var errorSize = error.ToByteArray(false).Length + (count > 0 ? 1 : 0);
+            if (errorSize > remainingSize)
+            {
+                remainingSize = 0;
+                return null;
+            }
+
+            // Stop on aggregate overflow. A per-item failure can still leave room for later items.
+            remainingSize = (long)itemBudget - available > remainingSize ? 0 : remainingSize - errorSize;
+            return error;
+        }
     }
 }
