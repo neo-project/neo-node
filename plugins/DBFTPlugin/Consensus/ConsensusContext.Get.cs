@@ -13,6 +13,7 @@ using Neo.Extensions;
 using Neo.Network.P2P.Payloads;
 using Neo.Plugins.DBFTPlugin.Messages;
 using Neo.SmartContract;
+using Neo.SmartContract.Native;
 using System.Runtime.CompilerServices;
 
 namespace Neo.Plugins.DBFTPlugin.Consensus;
@@ -23,8 +24,13 @@ partial class ConsensusContext
     {
         if (payload is null) return null;
         if (!cachedMessages.TryGetValue(payload.Hash, out ConsensusMessage message))
-            cachedMessages.Add(payload.Hash, message = ConsensusMessage.DeserializeFrom(payload.Data));
+            cachedMessages.Add(payload.Hash, message = ConsensusMessage.DeserializeFrom(payload.Data, IsPrepareRequestExtensionEnabled));
         return message;
+    }
+
+    public bool IsPrepareRequestExtensionEnabled(uint blockIndex)
+    {
+        return PolicyContract.IsHardforkEnabled(neoSystem.Settings, Snapshot, Hardfork.HF_Iara, blockIndex);
     }
 
     public T GetMessage<T>(ExtensiblePayload payload) where T : ConsensusMessage
