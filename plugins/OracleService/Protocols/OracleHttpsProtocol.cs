@@ -29,13 +29,16 @@ class OracleHttpsProtocol : IOracleProtocol
     }
 
     internal OracleHttpsProtocol(Func<string, CancellationToken, Task<IPAddress[]>> resolve)
-        : this(new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            ConnectCallback = (context, cancellation) => ConnectAsync(context, resolve, cancellation)
-        }, resolve)
+        : this(CreateHandler(resolve), resolve) { }
+
+    internal static SocketsHttpHandler CreateHandler(Func<string, CancellationToken, Task<IPAddress[]>> resolve) => new()
     {
-    }
+        AllowAutoRedirect = false,
+        // A proxy resolves HTTPS tunnel destinations independently and cannot use the addresses checked below.
+        // Keep restricted requests on the direct, address-pinned connection path.
+        UseProxy = OracleSettings.Default?.AllowPrivateHost == true,
+        ConnectCallback = (context, cancellation) => ConnectAsync(context, resolve, cancellation)
+    };
 
     internal OracleHttpsProtocol(HttpMessageHandler handler, Func<string, CancellationToken, Task<IPAddress[]>> resolve = null)
     {
@@ -52,15 +55,7 @@ class OracleHttpsProtocol : IOracleProtocol
         foreach (string type in OracleSettings.Default.AllowedContentTypes)
             client.DefaultRequestHeaders.Accept.ParseAdd(type);
         client.Timeout = OracleSettings.Default.Https.Timeout;
-        if (!OracleSettings.Default.AllowPrivateHost && UsesProxy(HttpClient.DefaultProxy, new Uri("https://neo.org/")))
-            OracleService.PluginLogger?.Warning("Oracle HTTPS requests go through a proxy. The proxy resolves the destination itself, " +
-                "so the private host check runs only before each request; configure the proxy to refuse private addresses.");
     }
-
-    /// <summary>
-    /// Whether requests to <paramref name="uri"/> go through <paramref name="proxy"/> (HTTPS_PROXY / ALL_PROXY when not set in code).
-    /// </summary>
-    internal static bool UsesProxy(IWebProxy proxy, Uri uri) => proxy is not null && !proxy.IsBypassed(uri);
 
     public void Dispose()
     {
@@ -150,18 +145,18 @@ class OracleHttpsProtocol : IOracleProtocol
     /// <summary>
     /// Resolves the host again at connect time and connects only to the addresses checked here,
     /// so a DNS answer that changes after the request-level check cannot reach a private host.
-    /// Connections to a proxy are not checked here; the request-level check still applies to them.
-    /// A proxy resolves the destination host itself, so this pinning does not cover proxied requests:
-    /// when HTTPS_PROXY or ALL_PROXY is set, the proxy has to refuse private addresses (Configure logs a warning).
+    /// Proxy use is disabled when private hosts are forbidden, so restricted requests always use this pinned path.
     /// </summary>
     private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context,
         Func<string, CancellationToken, Task<IPAddress[]>> resolve, CancellationToken cancellation)
     {
         var endpoint = context.DnsEndPoint;
+        // UseProxy is fixed when the handler is created, but settings can be reloaded.
+        if (context.InitialRequestMessage.Method == HttpMethod.Connect && OracleSettings.Default?.AllowPrivateHost != true)
+            throw new PrivateHostException();
+
         IPAddress[] addresses = await resolve(endpoint.Host, cancellation);
-        if (!OracleSettings.Default.AllowPrivateHost
-            && IsRequestHost(context.InitialRequestMessage, endpoint)
-            && addresses.Any(Helper.IsInternal))
+        if (OracleSettings.Default?.AllowPrivateHost != true && addresses.Any(Helper.IsInternal))
             throw new PrivateHostException();
 
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
@@ -175,15 +170,6 @@ class OracleHttpsProtocol : IOracleProtocol
             socket.Dispose();
             throw;
         }
-    }
-
-    private static bool IsRequestHost(HttpRequestMessage request, DnsEndPoint endpoint)
-    {
-        // A proxy tunnel is opened with a CONNECT request addressed to the proxy itself.
-        if (request.Method == HttpMethod.Connect) return false;
-        var uri = request.RequestUri;
-        return uri is not null && uri.Port == endpoint.Port
-            && string.Equals(uri.IdnHost.Trim('[', ']'), endpoint.Host.Trim('[', ']'), StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed class PrivateHostException : Exception
