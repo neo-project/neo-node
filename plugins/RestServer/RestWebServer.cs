@@ -153,41 +153,7 @@ internal class RestWebServer
 
                 #region Rate Limiting
 
-                if (_settings.EnableRateLimiting)
-                {
-                    services.AddRateLimiter(options =>
-                    {
-                        options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
-                            RateLimitPartition.GetFixedWindowLimiter(
-                                partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? httpContext.Request.Headers.Host.ToString(),
-                                factory: partition => new FixedWindowRateLimiterOptions
-                                {
-                                    AutoReplenishment = true,
-                                    PermitLimit = _settings.RateLimitPermitLimit,
-                                    QueueLimit = _settings.RateLimitQueueLimit,
-                                    Window = TimeSpan.FromSeconds(_settings.RateLimitWindowSeconds),
-                                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst
-                                }));
-
-                        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-
-                        options.OnRejected = async (context, token) =>
-                        {
-                            context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-                            context.HttpContext.Response.Headers.RetryAfter = _settings.RateLimitWindowSeconds.ToString();
-                            context.HttpContext.Response.ContentType = "text/plain";
-
-                            if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
-                            {
-                                await context.HttpContext.Response.WriteAsync($"Too many requests. Please try again after {retryAfter.TotalSeconds} seconds.", token);
-                            }
-                            else
-                            {
-                                await context.HttpContext.Response.WriteAsync("Too many requests. Please try again later.", token);
-                            }
-                        };
-                    });
-                }
+                AddRateLimiter(services, _settings);
 
                 #endregion
 
@@ -390,13 +356,6 @@ internal class RestWebServer
 
                 #endregion
 
-                #region Forward Headers
-
-                if (_settings.EnableForwardedHeaders)
-                    services.Configure<ForwardedHeadersOptions>(options => options.ForwardedHeaders = ForwardedHeaders.All);
-
-                #endregion
-
                 #region Compression
 
                 if (_settings.EnableCompression)
@@ -451,32 +410,15 @@ internal class RestWebServer
                     });
                 });
 
-                if (_settings.EnableRateLimiting)
-                {
-                    app.UseRateLimiter();
-                }
+                UseRequestPipeline(app, _settings);
 
                 app.UseMiddleware<RestServerMiddleware>();
 
                 if (_settings.EnableCors)
                     app.UseCors("All");
 
-                if (_settings.EnableForwardedHeaders)
-                {
-                    var forwardedHeaderOptions = new ForwardedHeadersOptions
-                    {
-                        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
-                    };
-                    forwardedHeaderOptions.KnownIPNetworks.Clear();
-                    forwardedHeaderOptions.KnownProxies.Clear();
-                    app.UseForwardedHeaders(forwardedHeaderOptions);
-                }
-
                 if (_settings.EnableCompression)
                     app.UseResponseCompression();
-
-                if (_settings.EnableBasicAuthentication)
-                    app.UseAuthentication();
 
                 app.UseExceptionHandler(config =>
                     config.Run(async context =>
@@ -522,5 +464,82 @@ internal class RestWebServer
             });
         }).Build();
         _host.Start();
+    }
+
+    internal static void AddRateLimiter(IServiceCollection services, RestServerSettings settings)
+    {
+        if (settings.EnableRateLimiting)
+        {
+            services.AddRateLimiter(options =>
+            {
+                options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+                    RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: GetRateLimitPartitionKey(httpContext),
+                        factory: partition => new FixedWindowRateLimiterOptions
+                        {
+                            AutoReplenishment = true,
+                            PermitLimit = settings.RateLimitPermitLimit,
+                            QueueLimit = settings.RateLimitQueueLimit,
+                            Window = TimeSpan.FromSeconds(settings.RateLimitWindowSeconds),
+                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+                        }));
+
+                options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+                options.OnRejected = async (context, token) =>
+                {
+                    context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    context.HttpContext.Response.Headers.RetryAfter = settings.RateLimitWindowSeconds.ToString();
+                    context.HttpContext.Response.ContentType = "text/plain";
+
+                    if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+                    {
+                        await context.HttpContext.Response.WriteAsync($"Too many requests. Please try again after {retryAfter.TotalSeconds} seconds.", token);
+                    }
+                    else
+                    {
+                        await context.HttpContext.Response.WriteAsync("Too many requests. Please try again later.", token);
+                    }
+                };
+            });
+        }
+    }
+
+    internal static void UseRequestPipeline(IApplicationBuilder app, RestServerSettings settings)
+    {
+        if (settings.EnableForwardedHeaders)
+            app.UseForwardedHeaders(CreateForwardedHeadersOptions(settings));
+
+        // Limit attempts by the trusted client IP before checking credentials.
+        if (settings.EnableRateLimiting)
+            app.UseRateLimiter();
+
+        if (settings.EnableBasicAuthentication)
+            app.UseAuthentication();
+    }
+
+    internal static ForwardedHeadersOptions CreateForwardedHeadersOptions(RestServerSettings settings)
+    {
+        var options = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+        };
+
+        foreach (var proxy in settings.TrustedProxies)
+            options.KnownProxies.Add(proxy);
+
+        foreach (var network in settings.TrustedNetworks)
+            options.KnownIPNetworks.Add(network);
+
+        return options;
+    }
+
+    internal static string GetRateLimitPartitionKey(HttpContext httpContext)
+    {
+        var remoteAddress = httpContext.Connection.RemoteIpAddress;
+        if (remoteAddress?.IsIPv4MappedToIPv6 == true)
+            remoteAddress = remoteAddress.MapToIPv4();
+
+        return $"ip:{remoteAddress?.ToString() ?? "unknown"}";
     }
 }

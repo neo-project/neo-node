@@ -39,6 +39,8 @@ public class RestServerSettings
     public bool EnableCompression { get; init; }
     public CompressionLevel CompressionLevel { get; init; }
     public bool EnableForwardedHeaders { get; init; }
+    public IPAddress[] TrustedProxies { get; init; } = [];
+    public IPNetwork[] TrustedNetworks { get; init; } = [];
     public bool EnableSwagger { get; init; }
     public uint MaxPageSize { get; init; }
     public int MaxEnumerationItems { get; init; }
@@ -74,6 +76,8 @@ public class RestServerSettings
         EnableCompression = false,
         CompressionLevel = CompressionLevel.SmallestSize,
         EnableForwardedHeaders = false,
+        TrustedProxies = Array.Empty<IPAddress>(),
+        TrustedNetworks = Array.Empty<IPNetwork>(),
         EnableSwagger = false,
         MaxPageSize = 50u,
         MaxEnumerationItems = 1000,
@@ -159,6 +163,10 @@ public class RestServerSettings
             EnableCompression = section.GetValue(nameof(EnableCompression), Default.EnableCompression),
             CompressionLevel = section.GetValue(nameof(CompressionLevel), Default.CompressionLevel),
             EnableForwardedHeaders = section.GetValue(nameof(EnableForwardedHeaders), Default.EnableForwardedHeaders),
+            TrustedProxies = (section.GetSection(nameof(TrustedProxies)).Get<string[]>() ?? [])
+                .Select(ParseTrustedProxy).ToArray(),
+            TrustedNetworks = (section.GetSection(nameof(TrustedNetworks)).Get<string[]>() ?? [])
+                .Select(ParseTrustedNetwork).ToArray(),
             EnableSwagger = section.GetValue(nameof(EnableSwagger), Default.EnableSwagger),
             MaxPageSize = section.GetValue(nameof(MaxPageSize), Default.MaxPageSize),
             MaxEnumerationItems = section.GetValue(nameof(MaxEnumerationItems), Default.MaxEnumerationItems),
@@ -186,6 +194,22 @@ public class RestServerSettings
         }
 
         Current = settings;
+    }
+
+    private static IPAddress ParseTrustedProxy(string value)
+    {
+        if (!IPAddress.TryParse(value, out var address))
+            throw new InvalidOperationException($"Invalid trusted proxy address: {value}");
+
+        return address;
+    }
+
+    private static IPNetwork ParseTrustedNetwork(string value)
+    {
+        if (!IPNetwork.TryParse(value, out var network))
+            throw new InvalidOperationException($"Invalid trusted proxy network: {value}");
+
+        return network;
     }
 
     #endregion
