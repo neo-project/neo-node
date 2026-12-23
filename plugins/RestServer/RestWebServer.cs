@@ -41,7 +41,6 @@ using RestServer.Authentication;
 using System.Net.Mime;
 using System.Net.Security;
 using System.Numerics;
-using System.Security.Claims;
 using System.Threading.RateLimiting;
 
 namespace Neo.Plugins.RestServer;
@@ -143,41 +142,7 @@ internal class RestWebServer
 
                 #region Rate Limiting
 
-                if (_settings.EnableRateLimiting)
-                {
-                    services.AddRateLimiter(options =>
-                    {
-                        options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
-                            RateLimitPartition.GetFixedWindowLimiter(
-                                partitionKey: GetRateLimitPartitionKey(httpContext),
-                                factory: partition => new FixedWindowRateLimiterOptions
-                                {
-                                    AutoReplenishment = true,
-                                    PermitLimit = _settings.RateLimitPermitLimit,
-                                    QueueLimit = _settings.RateLimitQueueLimit,
-                                    Window = TimeSpan.FromSeconds(_settings.RateLimitWindowSeconds),
-                                    QueueProcessingOrder = QueueProcessingOrder.OldestFirst
-                                }));
-
-                        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-
-                        options.OnRejected = async (context, token) =>
-                        {
-                            context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-                            context.HttpContext.Response.Headers.RetryAfter = _settings.RateLimitWindowSeconds.ToString();
-                            context.HttpContext.Response.ContentType = "text/plain";
-
-                            if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
-                            {
-                                await context.HttpContext.Response.WriteAsync($"Too many requests. Please try again after {retryAfter.TotalSeconds} seconds.", token);
-                            }
-                            else
-                            {
-                                await context.HttpContext.Response.WriteAsync("Too many requests. Please try again later.", token);
-                            }
-                        };
-                    });
-                }
+                AddRateLimiter(services, _settings);
 
                 #endregion
 
@@ -432,18 +397,7 @@ internal class RestWebServer
                     });
                 });
 
-                if (_settings.EnableForwardedHeaders)
-                {
-                    app.UseForwardedHeaders(CreateForwardedHeadersOptions(_settings));
-                }
-
-                if (_settings.EnableBasicAuthentication)
-                    app.UseAuthentication();
-
-                if (_settings.EnableRateLimiting)
-                {
-                    app.UseRateLimiter();
-                }
+                UseRequestPipeline(app, _settings);
 
                 app.UseMiddleware<RestServerMiddleware>();
 
@@ -499,6 +453,58 @@ internal class RestWebServer
         _host.Start();
     }
 
+    internal static void AddRateLimiter(IServiceCollection services, RestServerSettings settings)
+    {
+        if (settings.EnableRateLimiting)
+        {
+            services.AddRateLimiter(options =>
+            {
+                options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+                    RateLimitPartition.GetFixedWindowLimiter(
+                        partitionKey: GetRateLimitPartitionKey(httpContext),
+                        factory: partition => new FixedWindowRateLimiterOptions
+                        {
+                            AutoReplenishment = true,
+                            PermitLimit = settings.RateLimitPermitLimit,
+                            QueueLimit = settings.RateLimitQueueLimit,
+                            Window = TimeSpan.FromSeconds(settings.RateLimitWindowSeconds),
+                            QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+                        }));
+
+                options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+                options.OnRejected = async (context, token) =>
+                {
+                    context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    context.HttpContext.Response.Headers.RetryAfter = settings.RateLimitWindowSeconds.ToString();
+                    context.HttpContext.Response.ContentType = "text/plain";
+
+                    if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+                    {
+                        await context.HttpContext.Response.WriteAsync($"Too many requests. Please try again after {retryAfter.TotalSeconds} seconds.", token);
+                    }
+                    else
+                    {
+                        await context.HttpContext.Response.WriteAsync("Too many requests. Please try again later.", token);
+                    }
+                };
+            });
+        }
+    }
+
+    internal static void UseRequestPipeline(IApplicationBuilder app, RestServerSettings settings)
+    {
+        if (settings.EnableForwardedHeaders)
+            app.UseForwardedHeaders(CreateForwardedHeadersOptions(settings));
+
+        // Limit attempts by the trusted client IP before checking credentials.
+        if (settings.EnableRateLimiting)
+            app.UseRateLimiter();
+
+        if (settings.EnableBasicAuthentication)
+            app.UseAuthentication();
+    }
+
     internal static ForwardedHeadersOptions CreateForwardedHeadersOptions(RestServerSettings settings)
     {
         var options = new ForwardedHeadersOptions
@@ -517,13 +523,6 @@ internal class RestWebServer
 
     internal static string GetRateLimitPartitionKey(HttpContext httpContext)
     {
-        if (httpContext.User.Identity?.IsAuthenticated == true)
-        {
-            var userId = httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (!string.IsNullOrEmpty(userId))
-                return $"user:{userId}";
-        }
-
         var remoteAddress = httpContext.Connection.RemoteIpAddress;
         if (remoteAddress?.IsIPv4MappedToIPv6 == true)
             remoteAddress = remoteAddress.MapToIPv4();

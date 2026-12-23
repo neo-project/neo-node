@@ -47,7 +47,7 @@ public class ForwardedHeadersRateLimitingTests
     }
 
     [TestMethod]
-    public void AuthenticatedUser_HasSeparatePartitionFromAnonymousClient()
+    public void AuthenticationDoesNotChangeClientPartition()
     {
         var anonymousContext = new DefaultHttpContext();
         anonymousContext.Connection.RemoteIpAddress = IPAddress.Parse("198.51.100.1");
@@ -61,7 +61,7 @@ public class ForwardedHeadersRateLimitingTests
         authenticatedContext.Connection.RemoteIpAddress = IPAddress.Parse("198.51.100.1");
 
         Assert.AreEqual("ip:198.51.100.1", RestWebServer.GetRateLimitPartitionKey(anonymousContext));
-        Assert.AreEqual("user:rest-user", RestWebServer.GetRateLimitPartitionKey(authenticatedContext));
+        Assert.AreEqual("ip:198.51.100.1", RestWebServer.GetRateLimitPartitionKey(authenticatedContext));
     }
 
     [TestMethod]
@@ -73,22 +73,47 @@ public class ForwardedHeadersRateLimitingTests
         Assert.AreEqual("ip:198.51.100.1", RestWebServer.GetRateLimitPartitionKey(context));
     }
 
-    private static TestServer CreateServer(IPAddress remoteAddress, IPAddress trustedProxy)
+    [TestMethod]
+    public async Task TrustedProxy_EnforcesOnePermitPerForwardedClient()
+    {
+        var proxy = IPAddress.Parse("192.0.2.10");
+        using var server = CreateServer(proxy, proxy, enableRateLimiting: true);
+        using var client = server.CreateClient();
+
+        async Task<HttpStatusCode> SendAsync(string address)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/");
+            request.Headers.Add("X-Forwarded-For", address);
+            using var response = await client.SendAsync(request, CancellationToken.None);
+            return response.StatusCode;
+        }
+
+        Assert.AreEqual(HttpStatusCode.OK, await SendAsync("198.51.100.1"));
+        Assert.AreEqual(HttpStatusCode.TooManyRequests, await SendAsync("198.51.100.1"));
+        Assert.AreEqual(HttpStatusCode.OK, await SendAsync("198.51.100.2"));
+    }
+
+    private static TestServer CreateServer(IPAddress remoteAddress, IPAddress trustedProxy, bool enableRateLimiting = false)
     {
         var settings = new RestServerSettings
         {
+            EnableForwardedHeaders = true,
+            EnableRateLimiting = enableRateLimiting,
+            RateLimitPermitLimit = 1,
+            RateLimitWindowSeconds = 60,
+            RateLimitQueueLimit = 0,
             TrustedProxies = [trustedProxy],
             JsonSerializerSettings = RestServerSettings.Default.JsonSerializerSettings
         };
         var host = new HostBuilder().ConfigureWebHost(builder =>
-            builder.UseTestServer().Configure(app =>
+            builder.UseTestServer().ConfigureServices(services => RestWebServer.AddRateLimiter(services, settings)).Configure(app =>
             {
                 app.Use(next => context =>
                 {
                     context.Connection.RemoteIpAddress = remoteAddress;
                     return next(context);
                 });
-                app.UseForwardedHeaders(RestWebServer.CreateForwardedHeadersOptions(settings));
+                RestWebServer.UseRequestPipeline(app, settings);
                 app.Run(context => context.Response.WriteAsync(RestWebServer.GetRateLimitPartitionKey(context)));
             })).Build();
 
