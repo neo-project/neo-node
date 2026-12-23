@@ -32,9 +32,11 @@ public class TokensController : ControllerBase
 {
     private readonly NeoSystem _neoSystem;
 
-    public TokensController()
+    public TokensController() : this(RestServerPlugin.NeoSystem ?? throw new NodeNetworkException()) { }
+
+    internal TokensController(NeoSystem neoSystem)
     {
-        _neoSystem = RestServerPlugin.NeoSystem ?? throw new NodeNetworkException();
+        _neoSystem = neoSystem;
     }
 
     #region NEP-17
@@ -202,7 +204,8 @@ public class TokensController : ControllerBase
         try
         {
             var cancellationToken = HttpContext.RequestAborted;
-            var token = new NEP11Token(_neoSystem, sAddressHash);
+            using var snapshot = _neoSystem.GetSnapshotCache();
+            var token = new NEP11Token(_neoSystem, snapshot, sAddressHash);
             var tokenIds = token.Tokens(offset, size, cancellationToken).ToArray();
             if (tokenIds.Length == 0)
                 return NoContent();
@@ -219,6 +222,10 @@ public class TokensController : ControllerBase
                 });
             }
             return Ok(results);
+        }
+        catch (ApplicationEngineException)
+        {
+            throw;
         }
         catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
         {
