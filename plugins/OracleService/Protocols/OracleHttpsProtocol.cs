@@ -36,7 +36,7 @@ class OracleHttpsProtocol : IOracleProtocol
         AllowAutoRedirect = false,
         // A proxy resolves HTTPS tunnel destinations independently and cannot use the addresses checked below.
         // Keep restricted requests on the direct, address-pinned connection path.
-        UseProxy = OracleSettings.Default.AllowPrivateHost,
+        UseProxy = OracleSettings.Default?.AllowPrivateHost == true,
         ConnectCallback = (context, cancellation) => ConnectAsync(context, resolve, cancellation)
     };
 
@@ -151,10 +151,12 @@ class OracleHttpsProtocol : IOracleProtocol
         Func<string, CancellationToken, Task<IPAddress[]>> resolve, CancellationToken cancellation)
     {
         var endpoint = context.DnsEndPoint;
+        // UseProxy is fixed when the handler is created, but settings can be reloaded.
+        if (context.InitialRequestMessage.Method == HttpMethod.Connect && OracleSettings.Default?.AllowPrivateHost != true)
+            throw new PrivateHostException();
+
         IPAddress[] addresses = await resolve(endpoint.Host, cancellation);
-        if (!OracleSettings.Default.AllowPrivateHost
-            && IsRequestHost(context.InitialRequestMessage, endpoint)
-            && addresses.Any(Helper.IsInternal))
+        if (OracleSettings.Default?.AllowPrivateHost != true && addresses.Any(Helper.IsInternal))
             throw new PrivateHostException();
 
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
@@ -168,15 +170,6 @@ class OracleHttpsProtocol : IOracleProtocol
             socket.Dispose();
             throw;
         }
-    }
-
-    private static bool IsRequestHost(HttpRequestMessage request, DnsEndPoint endpoint)
-    {
-        // A proxy tunnel is opened with a CONNECT request addressed to the proxy itself.
-        if (request.Method == HttpMethod.Connect) return false;
-        var uri = request.RequestUri;
-        return uri is not null && uri.Port == endpoint.Port
-            && string.Equals(uri.IdnHost.Trim('[', ']'), endpoint.Host.Trim('[', ']'), StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed class PrivateHostException : Exception

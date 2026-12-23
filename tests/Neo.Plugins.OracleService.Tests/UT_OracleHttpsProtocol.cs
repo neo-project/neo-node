@@ -411,6 +411,30 @@ public class UT_OracleHttpsProtocol
     }
 
     [TestMethod]
+    public async Task ProcessAsync_RejectsProxyTunnelAfterSettingsReload()
+    {
+        LoadSettings(allowPrivateHost: true);
+        try
+        {
+            Task<IPAddress[]> Resolve(string host, CancellationToken _) =>
+                Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") });
+
+            using var handler = OracleHttpsProtocol.CreateHandler(Resolve);
+            handler.Proxy = new WebProxy("http://127.0.0.1:8080");
+            using var protocol = new OracleHttpsProtocol(handler, Resolve);
+            LoadSettings(allowPrivateHost: false);
+
+            var (code, result) = await protocol.ProcessAsync(new Uri("https://example.org/"), CancellationToken.None);
+            Assert.AreEqual(OracleResponseCode.Forbidden, code);
+            Assert.IsNull(result);
+        }
+        finally
+        {
+            LoadSettings(allowPrivateHost: true);
+        }
+    }
+
+    [TestMethod]
     public async Task ProcessAsync_ConnectsToResolvedAddress()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
