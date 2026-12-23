@@ -3,6 +3,11 @@
     "BindAddress": "127.0.0.1",
     "Port": 10339,
     "KeepAliveTimeout": 120,
+    "AllowedHosts": [
+      "localhost",
+      "127.0.0.1",
+      "[::1]"
+    ],
     "SslCertFile": "",
     "SslCertPassword": "",
     "TrustedAuthorities": [],

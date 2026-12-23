@@ -123,15 +123,68 @@ public class UT_OracleService
     }
 
     [TestMethod]
-    public void TestFilter_NullRoot()
+    [DataRow("$", "[null]")]
+    [DataRow("$[-1:]", "[]")]
+    [DataRow("$.a", "[]")]
+    [DataRow("$.a.b", "[]")]
+    [DataRow("$..a", "[]")]
+    [DataRow("$['a']", "[]")]
+    [DataRow("$[0]", "[]")]
+    [DataRow("$[0].a", "[]")]
+    [DataRow("$[0,1]", "[]")]
+    [DataRow("$[*]", "[]")]
+    [DataRow("$.*", "[]")]
+    [DataRow("$.a.a.a.a.a.a", "[]")]
+    public void TestFilter_NullRoot(string filter, string expected)
     {
-        // JToken.Parse returns null for a "null" body, so the filter can't be applied to it.
-        Assert.ThrowsExactly<FormatException>(() => OracleService.Filter("null", "$[-1:]"));
-        Assert.ThrowsExactly<FormatException>(() => OracleService.Filter(" \t\r\nnull\n", "$.a"));
+        Assert.AreEqual(expected, OracleService.Filter("null", filter).ToStrictUtf8String());
+        Assert.AreEqual(expected, OracleService.Filter(" \t\r\nnull\n", filter).ToStrictUtf8String());
+    }
 
-        // Without a filter, a literal "null" body is passed through unchanged.
-        Assert.AreEqual("null", OracleService.Filter("null", string.Empty).ToStrictUtf8String());
-        Assert.AreEqual("null", OracleService.Filter("null", null!).ToStrictUtf8String());
+    [TestMethod]
+    [DataRow("")]
+    [DataRow(null)]
+    public void TestFilter_NullRootWithoutFilter(string filter)
+    {
+        // Without a filter, the body is passed through unchanged.
+        Assert.AreEqual(" null\n", OracleService.Filter(" null\n", filter).ToStrictUtf8String());
+    }
+
+    [TestMethod]
+    [DataRow("$[")]
+    [DataRow("$.")]
+    [DataRow("$$")]
+    [DataRow("invalid")]
+    public void TestFilter_NullRootWithInvalidFilter(string filter)
+    {
+        Assert.ThrowsExactly<FormatException>(() => OracleService.Filter("null", filter));
+    }
+
+    [TestMethod]
+    public void TestFilter_NullRootKeepsMaxDepth()
+    {
+        Assert.ThrowsExactly<InvalidOperationException>(() => OracleService.Filter("null", "$.a.a.a.a.a.a.a"));
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("nul")]
+    [DataRow("null null")]
+    public void TestFilter_MalformedJson(string input)
+    {
+        Assert.ThrowsExactly<FormatException>(() => OracleService.Filter(input, "$"));
+    }
+
+    [TestMethod]
+    [DataRow("5", "$", "[5]")]
+    [DataRow("false", "$", "[false]")]
+    [DataRow("true", "$[-1:]", "[]")]
+    [DataRow("\"null\"", "$", "[\"null\"]")]
+    [DataRow("[null]", "$[0]", "[null]")]
+    [DataRow("{\"a\":null}", "$.a", "[null]")]
+    public void TestFilter_NonNullRoot(string input, string filter, string expected)
+    {
+        Assert.AreEqual(expected, OracleService.Filter(input, filter).ToStrictUtf8String());
     }
 
     [TestMethod]
@@ -505,7 +558,11 @@ public class UT_OracleService
     }
 
     [TestMethod]
-    public async Task ProcessRequestAsync_NullRootWithFilter_BuildsErrorResponse()
+    [DataRow("$", OracleResponseCode.Success, "[null]")]
+    [DataRow("$[-1:]", OracleResponseCode.Success, "[]")]
+    [DataRow("$[", OracleResponseCode.Error, "")]
+    public async Task ProcessRequestAsync_NullRootWithFilter_BuildsResponse(string filter,
+        OracleResponseCode expectedCode, string expectedResult)
     {
         using var snapshot = GetTestSnapshotCache();
         using var oracle = new OracleService { _system = s_theNeoSystem };
@@ -533,7 +590,7 @@ public class UT_OracleService
             OriginalTxid = UInt256.Zero,
             GasForResponse = 100_000_000,
             Url = url,
-            Filter = "$[-1:]",
+            Filter = filter,
             CallbackContract = UInt160.Zero,
             CallbackMethod = "callback",
             UserData = []
@@ -553,9 +610,15 @@ public class UT_OracleService
         var tx = (Transaction)taskObj.GetType().GetField("Tx")!.GetValue(taskObj)!;
         var attr = tx.GetAttribute<OracleResponse>();
         Assert.IsNotNull(attr);
-        Assert.AreEqual(OracleResponseCode.Error, attr.Code);
-        Assert.AreEqual(0, attr.Result.Length);
+        Assert.AreEqual(expectedCode, attr.Code);
+        CollectionAssert.AreEqual(expectedResult.ToStrictUtf8Bytes(), attr.Result.ToArray());
+    }
 
+    [TestMethod]
+    public async Task ProcessUrlAsync_RejectsInvalidUrlAndUnknownProtocol()
+    {
+        using var oracle = new OracleService();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var processUrl = typeof(OracleService).GetMethod("ProcessUrlAsync", flags)!;
         var (badUriCode, _) = await (Task<(OracleResponseCode, string)>)processUrl.Invoke(oracle, ["://bad", CancellationToken.None])!;
         Assert.AreEqual(OracleResponseCode.Error, badUriCode);
