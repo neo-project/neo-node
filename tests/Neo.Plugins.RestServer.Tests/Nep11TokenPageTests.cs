@@ -121,13 +121,13 @@ public class Nep11TokenPageTests
 
     private static ContractMethodDescriptor Method(string name, int offset, ContractParameterType type,
         params ContractParameterType[] parameters) => new()
-    {
-        Name = name,
-        Offset = offset,
-        ReturnType = type,
-        Safe = name != "transfer",
-        Parameters = Parameters(parameters)
-    };
+        {
+            Name = name,
+            Offset = offset,
+            ReturnType = type,
+            Safe = name != "transfer",
+            Parameters = Parameters(parameters)
+        };
 
     private static ContractParameterDefinition[] Parameters(params ContractParameterType[] types) =>
         types.Select((type, i) => new ContractParameterDefinition { Name = $"arg{i}", Type = type }).ToArray();
