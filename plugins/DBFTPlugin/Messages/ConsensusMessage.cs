@@ -54,6 +54,22 @@ public abstract class ConsensusMessage : ISerializable
         return (ConsensusMessage)data.AsSerializable(t);
     }
 
+    internal static bool TryReadHeader(ReadOnlyMemory<byte> data, out uint blockIndex, out byte validatorIndex)
+    {
+        blockIndex = default;
+        validatorIndex = default;
+        const int headerSize = sizeof(ConsensusMessageType) + sizeof(uint) + sizeof(byte) + sizeof(byte);
+        if (data.Length < headerSize) return false;
+
+        MemoryReader reader = new(data);
+        ConsensusMessageType type = (ConsensusMessageType)reader.ReadByte();
+        if (!Enum.IsDefined(type)) return false;
+        blockIndex = reader.ReadUInt32();
+        validatorIndex = reader.ReadByte();
+        _ = reader.ReadByte();
+        return true;
+    }
+
     public virtual bool Verify(ProtocolSettings protocolSettings)
     {
         return ValidatorIndex < protocolSettings.ValidatorsCount;

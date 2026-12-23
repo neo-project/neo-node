@@ -61,6 +61,15 @@ internal class RestWebServer
         _settings = RestServerSettings.Current;
     }
 
+    internal static void AddHostFiltering(IServiceCollection services, string[] allowedHosts)
+    {
+        services.AddHostFiltering(options =>
+        {
+            options.AllowedHosts = allowedHosts;
+            options.AllowEmptyHosts = false;
+        });
+    }
+
     public void Start()
     {
         if (IsRunning)
@@ -99,6 +108,8 @@ internal class RestWebServer
                     });
             }).ConfigureServices(services =>
             {
+                AddHostFiltering(services, _settings.AllowedHosts);
+
                 #region Add Basic auth
 
                 if (_settings.EnableBasicAuthentication)
@@ -394,6 +405,8 @@ internal class RestWebServer
                 #endregion
             }).Configure(app =>
             {
+                app.UseHostFiltering();
+
                 app.UseExceptionHandler(appError =>
                 {
                     appError.Run(async context =>

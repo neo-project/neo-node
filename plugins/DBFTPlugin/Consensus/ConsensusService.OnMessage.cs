@@ -28,36 +28,41 @@ partial class ConsensusService
     private void OnConsensusPayload(ExtensiblePayload payload)
     {
         if (context.BlockSent) return;
-        ConsensusMessage message;
-        try
+        if (!ConsensusMessage.TryReadHeader(payload.Data, out uint blockIndex, out byte validatorIndex)) return;
+        if (blockIndex != context.Block.Index)
         {
-            message = context.GetMessage(payload);
-        }
-        catch (Exception ex)
-        {
-            DBFTPlugin.PluginLogger?.Information("Error getting message {Exception}", ex.ToString());
-            return;
-        }
-
-        if (!message.Verify(neoSystem.Settings)) return;
-        if (message.BlockIndex != context.Block.Index)
-        {
-            if (context.Block.Index < message.BlockIndex)
+            if (context.Block.Index < blockIndex)
             {
-                DBFTPlugin.PluginLogger?.Warning("Chain is behind: expected={Expected} current={Current}", message.BlockIndex, context.Block.Index - 1);
+                DBFTPlugin.PluginLogger?.Warning("Chain is behind: expected={Expected} current={Current}", blockIndex, context.Block.Index - 1);
             }
             return;
         }
         // RecoveryMessage compacts signatures but rebuilds this envelope with the canonical range.
         // Accepting another range would make the original witness unverifiable on recovery.
-        if (payload.ValidBlockStart != 0 || payload.ValidBlockEnd != message.BlockIndex)
+        if (payload.ValidBlockStart != 0 || payload.ValidBlockEnd != blockIndex)
         {
             DBFTPlugin.PluginLogger?.Warning("Invalid consensus payload validity range: start={ValidBlockStart} end={ValidBlockEnd} expectedEnd={ExpectedEnd}",
-                payload.ValidBlockStart, payload.ValidBlockEnd, message.BlockIndex);
+                payload.ValidBlockStart, payload.ValidBlockEnd, blockIndex);
             return;
         }
-        if (message.ValidatorIndex >= context.Validators.Length) return;
-        if (payload.Sender != Contract.CreateSignatureRedeemScript(context.Validators[message.ValidatorIndex]).ToScriptHash()) return;
+        if (validatorIndex >= context.Validators.Length) return;
+        if (payload.Sender != Contract.CreateSignatureRedeemScript(context.Validators[validatorIndex]).ToScriptHash()) return;
+
+        ConsensusMessage message;
+        try
+        {
+            // Network ingress bypasses the cache; retained envelopes are cached lazily by the context.
+            message = ConsensusMessage.DeserializeFrom(payload.Data);
+        }
+        catch (Exception ex)
+        {
+            DBFTPlugin.PluginLogger?.Information("Error deserializing message {Exception}", ex.ToString());
+            return;
+        }
+
+        if (!message.Verify(neoSystem.Settings)
+            || message.BlockIndex != blockIndex
+            || message.ValidatorIndex != validatorIndex) return;
         context.LastSeenMessage[context.Validators[message.ValidatorIndex]] = message.BlockIndex;
         switch (message)
         {
