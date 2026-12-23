@@ -261,6 +261,9 @@ public partial class UT_RpcServer
         Assert.AreEqual(RpcError.InvalidRequest.Code, rejected["error"]["code"].AsNumber());
         StringAssert.Contains(rejected["error"]["message"].AsString(), "maximum of 2");
         Assert.IsNull(rejected["id"]);
+
+        _rpcServer.UpdateSettings(_rpcServerSettings with { MaxBatchSize = 11 });
+        Assert.HasCount(11, (JArray)await PostBatchAsync(11));
     }
 
     [TestMethod]
@@ -457,6 +460,8 @@ public partial class UT_RpcServer
         Assert.AreEqual(40, settings.MaxConcurrentConnections);
         Assert.AreEqual(1 * 1024 * 1024, settings.MaxRequestBodySize);
         Assert.AreEqual(10, settings.MaxBatchSize);
+        Assert.AreEqual(102400, settings.MaxResultStackSize);
+        Assert.AreEqual(102400, settings.MaxNotificationsSize);
         Assert.AreEqual(50, settings.FindStoragePageSize);
     }
 

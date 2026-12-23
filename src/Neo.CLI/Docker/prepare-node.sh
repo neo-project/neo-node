@@ -36,6 +36,12 @@ unzip -n ApplicationLogs.zip -d "$PLUGIN_DIR/"
 unzip -n RpcServer.zip -d "$PLUGIN_DIR/"
 unzip -n TokensTracker.zip -d "$PLUGIN_DIR/"
 
-sed -i 's/"BindAddress":[^,]*/"BindAddress": "0.0.0.0"/' "$PLUGIN_DIR/Plugins/RpcServer/RpcServer.json"
+RPC_CONFIG="$PLUGIN_DIR/Plugins/RpcServer/RpcServer.json"
+sed -i \
+    -e 's/"BindAddress":[^,]*/"BindAddress": "127.0.0.1"/' \
+    -e 's/"MaxBatchSize":[^,]*/"MaxBatchSize": 10/' \
+    -e 's/"MaxResultStackSize":[^,]*/"MaxResultStackSize": 102400/' \
+    -e 's/"MaxNotificationsSize":[^,]*/"MaxNotificationsSize": 102400/' \
+    "$RPC_CONFIG"
 
 echo "Node Ready!"

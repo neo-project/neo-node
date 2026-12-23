@@ -6,8 +6,8 @@
 # Build the image (v3.11.6 is the default)
 docker build -t v3.11.6 .
 
-# Run the container
-docker run -d -p 10332:10332 --name neo-node v3.11.6
+# Run the container with RPC available on its loopback interface
+docker run -d --name neo-node v3.11.6
 
 # Enter the container and test
 docker exec -it neo-node bash
@@ -20,8 +20,8 @@ curl -X POST http://localhost:10332 -H "Content-Type: application/json" -d '{"js
 # Build the image
 docker build -t v3.11.6-plugins-3.11.3 --build-arg PLUGIN_VERSION=v3.11.3 .
 
-# Run the container
-docker run -d -p 10332:10332 --name neo-node v3.11.6-plugins-3.11.3
+# Run the container with RPC available on its loopback interface
+docker run -d --name neo-node v3.11.6-plugins-3.11.3
 
 # Enter the container and test
 docker exec -it neo-node bash
@@ -34,8 +34,8 @@ curl -X POST http://localhost:10332 -H "Content-Type: application/json" -d '{"js
 # Build the image
 docker build -t v3.11.3-plugins-3.11.3 --build-arg CLI_VERSION=v3.11.3 --build-arg PLUGIN_VERSION=v3.11.3 .
 
-# Run the container
-docker run -d -p 10332:10332 --name neo-node v3.11.3-plugins-3.11.3
+# Run the container with RPC available on its loopback interface
+docker run -d --name neo-node v3.11.3-plugins-3.11.3
 
 # Enter the container and test
 docker exec -it neo-node bash
@@ -50,3 +50,6 @@ curl http://localhost:10332 -X POST -H "Content-Type: application/json" -d '{"js
 ```
 
 This will return the current block count, confirming the CLI is running and responding to RPC calls.
+
+RPC binds to loopback by default. Before publishing port 10332, configure a non-loopback
+`BindAddress` and non-empty `RpcUser` and `RpcPass` values in `RpcServer.json`.
