@@ -82,7 +82,6 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
     private readonly DbftSettings dbftSettings;
     private readonly ISigner _signer;
     private readonly IStore store;
-    private Dictionary<UInt256, ConsensusMessage> cachedMessages;
 
     public int F => (Validators.Length - 1) / 3;
     public int M => Validators.Length - F;
@@ -208,7 +207,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
                 VerificationScript = Contract.CreateSignatureRedeemScript(Validators[message.ValidatorIndex])
             }
         };
-        cachedMessages.TryAdd(payload.Hash, message);
+        cachedMessages.Add(payload, message);
         return payload;
     }
 
@@ -324,7 +323,6 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
                 _myPublicKey = Validators[MyIndex];
                 break;
             }
-            cachedMessages = new Dictionary<UInt256, ConsensusMessage>();
         }
         else
         {
@@ -334,6 +332,7 @@ public sealed partial class ConsensusContext : IDisposable, ISerializable
                 else
                     LastChangeViewPayloads[i] = null;
         }
+        cachedMessages = new();
         ViewNumber = viewNumber;
         Block.Header.PrimaryIndex = GetPrimaryIndex(viewNumber);
         Block.Header.MerkleRoot = null;
