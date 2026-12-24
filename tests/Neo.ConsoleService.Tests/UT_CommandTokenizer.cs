@@ -113,6 +113,19 @@ public class UT_CommandTokenizer
     }
 
     [TestMethod]
+    [DataRow("  show", 0, 0)]
+    [DataRow("show   arg", 1, 4)]
+    [DataRow("show \"two words\"", 2, 5)]
+    [DataRow("show ''", 2, 5)]
+    [DataRow(@"show a\ b", 2, 5)]
+    [DataRow(@"show \u0041", 2, 5)]
+    public void TestTokenOffset(string commandLine, int tokenIndex, int expectedOffset)
+    {
+        var args = commandLine.Tokenize();
+        Assert.AreEqual(expectedOffset, args[tokenIndex].Offset);
+    }
+
+    [TestMethod]
     public void TestBackQuote()
     {
         var cmd = "show `x`";
