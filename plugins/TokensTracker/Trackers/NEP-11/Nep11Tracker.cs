@@ -300,8 +300,9 @@ class Nep11Tracker : TrackerBase
     {
         var nep11Hash = address.ScriptHash;
 
+        var token = Result.Ok_Or(() => tokenId.HexToBytes(), RpcError.InvalidParams.WithData("Invalid token ID"));
         using ScriptBuilder sb = new();
-        sb.EmitDynamicCall(nep11Hash, "properties", CallFlags.ReadOnly, tokenId.HexToBytes());
+        sb.EmitDynamicCall(nep11Hash, "properties", CallFlags.ReadOnly, token);
         using var snapshot = _neoSystem.GetSnapshotCache();
 
         using var engine = ApplicationEngine.Run(sb.ToArray(), snapshot, settings: _neoSystem.Settings);
@@ -325,13 +326,16 @@ class Nep11Tracker : TrackerBase
                 }
             }
         }
+        else
+        {
+            throw new RpcException(RpcError.ExecutionFailed);
+        }
         return json;
     }
 
     private void AddNep11Transfers(byte dbPrefix, UInt160 userScriptHash, ulong startTime, ulong endTime, JArray parentJArray)
     {
-        var transferPairs = QueryTransfers<Nep11TransferKey, TokenTransfer>(dbPrefix, userScriptHash, startTime, endTime).Take((int)_maxResults).ToList();
-        foreach (var (key, value) in transferPairs.OrderByDescending(l => l.key.TimestampMS))
+        foreach (var (key, value) in QueryTransfersDescending<Nep11TransferKey, TokenTransfer>(dbPrefix, userScriptHash, startTime, endTime, _maxResults))
         {
             JObject transfer = ToJson(key, value);
             transfer["tokenid"] = key.Token.GetSpan().ToHexString();

@@ -19,12 +19,13 @@ namespace Neo.Plugins.DBFTPlugin.Consensus;
 
 partial class ConsensusContext
 {
+    // Parsed messages live only as long as their payload envelope remains reachable.
+    private ConditionalWeakTable<ExtensiblePayload, ConsensusMessage> cachedMessages = new();
+
     public ConsensusMessage GetMessage(ExtensiblePayload payload)
     {
         if (payload is null) return null;
-        if (!cachedMessages.TryGetValue(payload.Hash, out ConsensusMessage message))
-            cachedMessages.Add(payload.Hash, message = ConsensusMessage.DeserializeFrom(payload.Data));
-        return message;
+        return cachedMessages.GetValue(payload, static key => ConsensusMessage.DeserializeFrom(key.Data));
     }
 
     public T GetMessage<T>(ExtensiblePayload payload) where T : ConsensusMessage
@@ -109,7 +110,7 @@ partial class ConsensusContext
             sizeof(uint) +      // Index
             sizeof(byte) +      // PrimaryIndex
             UInt160.Length +    // NextConsensus
-            1 + _witnessSize +  // Witness
+            1 + (_carriesVerificationScript ? _witnessSize : _witnessSizeWithoutScript) +  // Witness
             expectedTransactions.GetVarSize();
     }
 }

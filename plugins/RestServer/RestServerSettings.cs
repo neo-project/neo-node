@@ -26,6 +26,7 @@ public class RestServerSettings
     public IPAddress BindAddress { get; init; } = IPAddress.None;
     public uint Port { get; init; }
     public uint KeepAliveTimeout { get; init; }
+    public string[] AllowedHosts { get; init; } = [];
     public string? SslCertFile { get; init; }
     public string? SslCertPassword { get; init; }
     public string[] TrustedAuthorities { get; init; } = [];
@@ -38,8 +39,12 @@ public class RestServerSettings
     public bool EnableCompression { get; init; }
     public CompressionLevel CompressionLevel { get; init; }
     public bool EnableForwardedHeaders { get; init; }
+    public IPAddress[] TrustedProxies { get; init; } = [];
+    public IPNetwork[] TrustedNetworks { get; init; } = [];
     public bool EnableSwagger { get; init; }
     public uint MaxPageSize { get; init; }
+    public int MaxEnumerationItems { get; init; }
+    public int MaxBalanceContracts { get; init; }
     public long MaxConcurrentConnections { get; init; }
     public long MaxGasInvoke { get; init; }
     // Rate limiting settings
@@ -58,6 +63,7 @@ public class RestServerSettings
         BindAddress = IPAddress.Loopback,
         Port = 10339u,
         KeepAliveTimeout = 120u,
+        AllowedHosts = ["localhost", "127.0.0.1", "[::1]"],
         SslCertFile = "",
         SslCertPassword = "",
         TrustedAuthorities = Array.Empty<string>(),
@@ -70,8 +76,12 @@ public class RestServerSettings
         EnableCompression = false,
         CompressionLevel = CompressionLevel.SmallestSize,
         EnableForwardedHeaders = false,
+        TrustedProxies = Array.Empty<IPAddress>(),
+        TrustedNetworks = Array.Empty<IPNetwork>(),
         EnableSwagger = false,
         MaxPageSize = 50u,
+        MaxEnumerationItems = 1000,
+        MaxBalanceContracts = 5,
         MaxConcurrentConnections = 40L,
         MaxGasInvoke = 0_200000000L,
         // Default rate limiting settings
@@ -133,12 +143,14 @@ public class RestServerSettings
 
     public static RestServerSettings Current { get; private set; } = Default;
 
-    public static void Load(IConfigurationSection section) =>
-        Current = new()
+    public static void Load(IConfigurationSection section)
+    {
+        var settings = new RestServerSettings()
         {
             BindAddress = IPAddress.Parse(section.GetValue(nameof(BindAddress), Default.BindAddress.ToString())),
             Port = section.GetValue(nameof(Port), Default.Port),
             KeepAliveTimeout = section.GetValue(nameof(KeepAliveTimeout), Default.KeepAliveTimeout),
+            AllowedHosts = section.GetSection(nameof(AllowedHosts))?.Get<string[]>() ?? Default.AllowedHosts,
             SslCertFile = section.GetValue(nameof(SslCertFile), Default.SslCertFile),
             SslCertPassword = section.GetValue(nameof(SslCertPassword), Default.SslCertPassword),
             TrustedAuthorities = section.GetSection(nameof(TrustedAuthorities))?.Get<string[]>() ?? Default.TrustedAuthorities,
@@ -151,8 +163,14 @@ public class RestServerSettings
             EnableCompression = section.GetValue(nameof(EnableCompression), Default.EnableCompression),
             CompressionLevel = section.GetValue(nameof(CompressionLevel), Default.CompressionLevel),
             EnableForwardedHeaders = section.GetValue(nameof(EnableForwardedHeaders), Default.EnableForwardedHeaders),
+            TrustedProxies = (section.GetSection(nameof(TrustedProxies)).Get<string[]>() ?? [])
+                .Select(ParseTrustedProxy).ToArray(),
+            TrustedNetworks = (section.GetSection(nameof(TrustedNetworks)).Get<string[]>() ?? [])
+                .Select(ParseTrustedNetwork).ToArray(),
             EnableSwagger = section.GetValue(nameof(EnableSwagger), Default.EnableSwagger),
             MaxPageSize = section.GetValue(nameof(MaxPageSize), Default.MaxPageSize),
+            MaxEnumerationItems = section.GetValue(nameof(MaxEnumerationItems), Default.MaxEnumerationItems),
+            MaxBalanceContracts = section.GetValue(nameof(MaxBalanceContracts), Default.MaxBalanceContracts),
             MaxConcurrentConnections = section.GetValue(nameof(MaxConcurrentConnections), Default.MaxConcurrentConnections),
             MaxGasInvoke = section.GetValue(nameof(MaxGasInvoke), Default.MaxGasInvoke),
             // Load rate limiting settings
@@ -162,6 +180,37 @@ public class RestServerSettings
             RateLimitQueueLimit = section.GetValue(nameof(RateLimitQueueLimit), Default.RateLimitQueueLimit),
             JsonSerializerSettings = Default.JsonSerializerSettings,
         };
+
+        if (settings.AllowedHosts.Length == 0 ||
+            settings.AllowedHosts.Any(host => string.IsNullOrWhiteSpace(host) || host is "*" or "0.0.0.0" or "[::]"))
+        {
+            throw new InvalidOperationException("Host filtering requires at least one specific allowed host.");
+        }
+
+        if (settings.EnableBasicAuthentication &&
+            (string.IsNullOrWhiteSpace(settings.RestUser) || string.IsNullOrWhiteSpace(settings.RestPass)))
+        {
+            throw new InvalidOperationException("Basic authentication requires a non-empty username and password.");
+        }
+
+        Current = settings;
+    }
+
+    private static IPAddress ParseTrustedProxy(string value)
+    {
+        if (!IPAddress.TryParse(value, out var address))
+            throw new InvalidOperationException($"Invalid trusted proxy address: {value}");
+
+        return address;
+    }
+
+    private static IPNetwork ParseTrustedNetwork(string value)
+    {
+        if (!IPNetwork.TryParse(value, out var network))
+            throw new InvalidOperationException($"Invalid trusted proxy network: {value}");
+
+        return network;
+    }
 
     #endregion
 }

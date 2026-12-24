@@ -69,20 +69,87 @@ public partial class UT_RpcServer
     }
 
     [TestMethod]
-    public void TestInvokeResultJsonSerializerFailedItemDoesNotConsumeStackBudget()
+    public void TestInvokeResultJsonSerializerContinuesWhenBudgetRemains()
     {
         using var scriptBuilder = new ScriptBuilder();
         scriptBuilder.EmitPush(new byte[60]);
-        scriptBuilder.EmitPush(new byte[80]);
+        scriptBuilder.EmitPush(new byte[120]);
         scriptBuilder.EmitPush(1);
         using var session = new Session(_neoSystem, scriptBuilder.ToArray(), null, null, _rpcServerSettings.MaxGasInvoke, null);
 
-        var serializer = new InvokeResultJsonSerializer(session, 150, 150, int.MaxValue);
+        var serializer = new InvokeResultJsonSerializer(session, 150, 400, int.MaxValue);
         var stack = serializer.ResultStack(session.Engine.ResultStack);
 
         Assert.HasCount(3, stack);
         Assert.AreEqual(nameof(ByteString), stack[0]["type"].AsString());
         Assert.AreEqual("error: Max size reached.", stack[1].AsString());
         Assert.AreEqual(nameof(Integer), stack[2]["type"].AsString());
+    }
+
+    [TestMethod]
+    public void TestInvokeResultJsonSerializerStopsAtAggregateLimits()
+    {
+        using var scriptBuilder = new ScriptBuilder();
+        scriptBuilder.EmitPush(new byte[70_000]);
+        for (var i = 0; i < 3; i++)
+            scriptBuilder.Emit(OpCode.DUP);
+        using var session = new Session(_neoSystem, scriptBuilder.ToArray(), null, null, _rpcServerSettings.MaxGasInvoke, null);
+        var notification = new NotifyEventArgs(null, UInt160.Zero, "test", new VMArray([new ByteString(new byte[70_000])]));
+
+        var serializer = new InvokeResultJsonSerializer(session, int.MaxValue, 102400, 102400);
+        var notifications = serializer.Notifications(Enumerable.Repeat(notification, 4));
+        var stack = serializer.ResultStack(session.Engine.ResultStack);
+
+        Assert.AreEqual(VMState.HALT, session.Engine.State);
+        Assert.AreEqual("test", notifications[0]["eventname"].AsString());
+        Assert.HasCount(2, notifications);
+        Assert.AreEqual("error: Max size reached.", notifications[notifications.Count - 1].AsString());
+        Assert.AreEqual(nameof(ByteString), stack[0]["type"].AsString());
+        Assert.HasCount(2, stack);
+        Assert.AreEqual("error: Max size reached.", stack[stack.Count - 1].AsString());
+    }
+
+    [TestMethod]
+    public void TestInvokeResultJsonSerializerStopsAfterFirstOversizedItem()
+    {
+        using var builder = new ScriptBuilder();
+        builder.EmitPush(new byte[256]);
+        builder.Emit(OpCode.DUP);
+        using var session = new Session(_neoSystem, builder.ToArray(), null, null, _rpcServerSettings.MaxGasInvoke, null);
+        var serializer = new InvokeResultJsonSerializer(session, 150, 150, 1);
+        var stack = serializer.ResultStack(session.Engine.ResultStack);
+        var notification = new NotifyEventArgs(null, UInt160.Zero, "test", new VMArray([1]));
+
+        Assert.HasCount(1, stack);
+        Assert.AreEqual("error: Max size reached.", stack[0].AsString());
+        Assert.IsEmpty(serializer.Notifications([notification]));
+    }
+
+    [TestMethod]
+    public void TestInvokeResultJsonSerializerHonorsLargerLimits()
+    {
+        using var builder = new ScriptBuilder();
+        builder.EmitPush(new byte[80_000]);
+        using var session = new Session(_neoSystem, builder.ToArray(), null, null, _rpcServerSettings.MaxGasInvoke, null);
+        var notification = new NotifyEventArgs(null, UInt160.Zero, "test", new VMArray([new ByteString(new byte[80_000])]));
+        var serializer = new InvokeResultJsonSerializer(session, 120_000, 120_000, 120_000);
+
+        Assert.AreEqual(nameof(ByteString), serializer.ResultStack(session.Engine.ResultStack)[0]["type"].AsString());
+        Assert.AreEqual("test", serializer.Notifications([notification])[0]["eventname"].AsString());
+    }
+
+    [TestMethod]
+    public void TestToJsonArrayReportsFailedItemInPlace()
+    {
+        // Deeper than the JSON nesting limit, but a perfectly valid VM stack item.
+        StackItem deep = new VMArray();
+        for (var i = 0; i < 40; i++) deep = new VMArray([deep]);
+
+        var stack = InvokeResultJsonSerializer.ToJsonArray([deep, new Integer(7)], int.MaxValue);
+
+        Assert.HasCount(2, stack);
+        Assert.StartsWith("error: ", stack[0].AsString());
+        StringAssert.Contains(stack[0].AsString(), "nesting");
+        Assert.AreEqual("7", stack[1]["value"].AsString());
     }
 }

@@ -4,6 +4,8 @@ on:
   push:
     branches: [master-n3]
   pull_request:
+  merge_group:
+    types: [checks_requested]
 
 env:
   DOTNET_VERSION: 10.0.x
@@ -17,9 +19,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7.0.1
     - name: Setup .NET Core
-      uses: actions/setup-dotnet@v5
+      uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Check format
@@ -56,9 +58,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7.0.1
     - name: Setup .NET Core
-      uses: actions/setup-dotnet@v5
+      uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Build CLI
@@ -93,17 +95,44 @@ jobs:
           expected_count=$((expected_count + 1))
         done
         expect ./.github/workflows/test-neo-cli-plugins.expect "$expected_count"
-      
+
+  CheckNuGetPublish:
+    if: startsWith(github.repository, 'neo-project/') && github.base_ref == 'master-n3' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    - name: Setup .NET Core
+      uses: actions/setup-dotnet@v6.1.0
+      with:
+        dotnet-version: ${{ env.DOTNET_VERSION }}
+    - name: Pack without publishing
+      run: |
+        set -euo pipefail
+        dotnet pack -o out -c Release
+        # src/* stays unpackable (CLI/GUI). ConsoleService is the library package and must be packed on its own.
+        dotnet pack src/Neo.ConsoleService/Neo.ConsoleService.csproj -c Release -o out -p:IsPackable=true
+        for csproj in plugins/*/*.csproj; do
+          dotnet pack "$csproj" -c Release -o out
+        done
+        ls out/*.nupkg
+        echo "Packed packages are ready; skip nuget.org push."
+
   Release:
-    if: github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
+    if: github.event_name != 'merge_group' && github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
     needs: Test
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
       packages: write
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7.0.1
     - name: Get version
       id: get_version
       run: |
@@ -137,7 +166,7 @@ jobs:
         fi
     - name: Setup .NET Core
       if: steps.check_tag.outputs.statusCode == '404'
-      uses: actions/setup-dotnet@v5
+      uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Install zip tool
@@ -394,10 +423,26 @@ jobs:
           echo "Error: Failed to upload: ${failed_files[*]}"
           exit 1
         fi
+    - name: NuGet login (OIDC)
+      if: steps.check_tag.outputs.statusCode == '404'
+      id: login
+      uses: NuGet/login@v1.2.0
+      with:
+        user: ${{ secrets.NUGET_USER }}
     - name: Publish core packages to NuGet
       if: steps.check_tag.outputs.statusCode == '404'
       run: |
+        set -euo pipefail
         dotnet pack -o out -c Release
+        # src/* stays unpackable (CLI/GUI). ConsoleService is the library package and must be packed on its own.
+        dotnet pack src/Neo.ConsoleService/Neo.ConsoleService.csproj -c Release -o out -p:IsPackable=true
+
+        shopt -s nullglob
+        console_pkgs=(out/Neo.ConsoleService.*.nupkg)
+        if [ ${#console_pkgs[@]} -eq 0 ]; then
+          echo "Error: Neo.ConsoleService package was not produced"
+          exit 1
+        fi
 
         # Push only non-plugin packages here (plugins handled in a separate step)
         for pkg in out/*.nupkg; do
@@ -408,7 +453,7 @@ jobs:
           dotnet nuget push "$pkg" -s https://api.nuget.org/v3/index.json -k "${NUGET_TOKEN}" --skip-duplicate
         done
       env:
-        NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+        NUGET_TOKEN: ${{ steps.login.outputs.NUGET_API_KEY }}
 
     - name: Publish plugin packages to NuGet
       if: steps.check_tag.outputs.statusCode == '404'
@@ -424,7 +469,7 @@ jobs:
           dotnet nuget push "$pkg" -s https://api.nuget.org/v3/index.json -k "${NUGET_TOKEN}" --skip-duplicate
         done
       env:
-        NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+        NUGET_TOKEN: ${{ steps.login.outputs.NUGET_API_KEY }}
 
     # Docker image publish: only on formal release (explicit <Version> → NuGet path),
     # not when only <VersionPrefix> is set (MyGet / dev builds).

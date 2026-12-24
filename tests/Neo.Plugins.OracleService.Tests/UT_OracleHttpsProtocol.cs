@@ -14,6 +14,7 @@ using Neo.Network.P2P.Payloads;
 using Neo.Plugins.OracleService.Protocols;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 
 namespace Neo.Plugins.OracleService.Tests;
@@ -369,6 +370,108 @@ public class UT_OracleHttpsProtocol
         Assert.AreEqual(Encoding.UTF8, OracleHttpsProtocol.GetEncoding(message.Content.Headers));
         message.Content.Headers.ContentType.CharSet = "utf-16";
         Assert.AreEqual(Encoding.Unicode, OracleHttpsProtocol.GetEncoding(message.Content.Headers));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true, DisplayName = "ProcessAsync ignores the configured proxy when private hosts are forbidden")]
+    public async Task ProcessAsync_DnsAnswerChangesToPrivate_DoesNotConnect(bool configureProxy)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var uri = new Uri($"https://rebind.example:{port}/");
+        var lookups = new List<string>();
+        Task<IPAddress[]> Rebind(string host, CancellationToken _)
+        {
+            lookups.Add(host);
+            return Task.FromResult(new[] { lookups.Count == 1 ? IPAddress.Parse("93.184.216.34") : IPAddress.Loopback });
+        }
+
+        var defaultProxy = HttpClient.DefaultProxy;
+
+        LoadSettings(allowPrivateHost: false);
+        try
+        {
+            if (configureProxy)
+                HttpClient.DefaultProxy = new WebProxy($"http://127.0.0.1:{port}");
+
+            using var protocol = new OracleHttpsProtocol(Rebind);
+            var (code, result) = await protocol.ProcessAsync(uri, CancellationToken.None);
+            Assert.AreEqual(OracleResponseCode.Forbidden, code);
+            Assert.IsNull(result);
+            CollectionAssert.AreEqual(new[] { uri.Host, uri.Host }, lookups);
+            Assert.IsFalse(listener.Pending());
+        }
+        finally
+        {
+            HttpClient.DefaultProxy = defaultProxy;
+            LoadSettings(allowPrivateHost: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_RejectsProxyTunnelAfterSettingsReload()
+    {
+        LoadSettings(allowPrivateHost: true);
+        try
+        {
+            Task<IPAddress[]> Resolve(string host, CancellationToken _) =>
+                Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") });
+
+            using var handler = OracleHttpsProtocol.CreateHandler(Resolve);
+            handler.Proxy = new WebProxy("http://127.0.0.1:8080");
+            using var protocol = new OracleHttpsProtocol(handler, Resolve);
+            LoadSettings(allowPrivateHost: false);
+
+            var (code, result) = await protocol.ProcessAsync(new Uri("https://example.org/"), CancellationToken.None);
+            Assert.AreEqual(OracleResponseCode.Forbidden, code);
+            Assert.IsNull(result);
+        }
+        finally
+        {
+            LoadSettings(allowPrivateHost: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_ConnectsToResolvedAddress()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var accept = listener.AcceptTcpClientAsync();
+
+        using var protocol = new OracleHttpsProtocol((_, _) => Task.FromResult(new[] { IPAddress.Loopback }));
+        var process = protocol.ProcessAsync(new Uri($"https://pinned.example:{port}/"), CancellationToken.None);
+        using var client = await accept.WaitAsync(TimeSpan.FromSeconds(5));
+        client.Close();
+        await process;
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, true)]
+    public void CreateHandler_UsesProxyOnlyWhenPrivateHostsAreAllowed(bool allowPrivateHost, bool expected)
+    {
+        LoadSettings(allowPrivateHost);
+        try
+        {
+            using var handler = OracleHttpsProtocol.CreateHandler((_, _) => Task.FromResult(new[] { IPAddress.Loopback }));
+            Assert.AreEqual(expected, handler.UseProxy);
+        }
+        finally
+        {
+            LoadSettings(allowPrivateHost: true);
+        }
+    }
+
+    private static void LoadSettings(bool allowPrivateHost)
+    {
+        var section = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string> { ["Oracle:AllowPrivateHost"] = allowPrivateHost.ToString(), ["Oracle:Https:Timeout"] = "500" })
+            .Build().GetSection("Oracle");
+        OracleSettings.Load(section);
     }
 
     [TestMethod]

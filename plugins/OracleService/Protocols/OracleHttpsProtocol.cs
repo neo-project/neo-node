@@ -13,6 +13,7 @@ using Neo.Extensions;
 using Neo.Network.P2P.Payloads;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 
@@ -21,13 +22,27 @@ namespace Neo.Plugins.OracleService.Protocols;
 class OracleHttpsProtocol : IOracleProtocol
 {
     private readonly HttpClient client;
+    private readonly Func<string, CancellationToken, Task<IPAddress[]>> resolve;
 
-    public OracleHttpsProtocol() : this(new HttpClientHandler() { AllowAutoRedirect = false })
+    public OracleHttpsProtocol() : this(Dns.GetHostAddressesAsync)
     {
     }
 
-    internal OracleHttpsProtocol(HttpMessageHandler handler)
+    internal OracleHttpsProtocol(Func<string, CancellationToken, Task<IPAddress[]>> resolve)
+        : this(CreateHandler(resolve), resolve) { }
+
+    internal static SocketsHttpHandler CreateHandler(Func<string, CancellationToken, Task<IPAddress[]>> resolve) => new()
     {
+        AllowAutoRedirect = false,
+        // A proxy resolves HTTPS tunnel destinations independently and cannot use the addresses checked below.
+        // Keep restricted requests on the direct, address-pinned connection path.
+        UseProxy = OracleSettings.Default?.AllowPrivateHost == true,
+        ConnectCallback = (context, cancellation) => ConnectAsync(context, resolve, cancellation)
+    };
+
+    internal OracleHttpsProtocol(HttpMessageHandler handler, Func<string, CancellationToken, Task<IPAddress[]>> resolve = null)
+    {
+        this.resolve = resolve ?? Dns.GetHostAddressesAsync;
         client = new HttpClient(handler);
         CustomAttributeData attribute = Assembly.GetExecutingAssembly().CustomAttributes.First(p => p.AttributeType == typeof(AssemblyInformationalVersionAttribute));
         string version = (string)attribute.ConstructorArguments[0].Value;
@@ -64,8 +79,8 @@ class OracleHttpsProtocol : IOracleProtocol
             {
                 if (!OracleSettings.Default.AllowPrivateHost)
                 {
-                    IPHostEntry entry = await Dns.GetHostEntryAsync(uri.Host, cancellation);
-                    if (entry.IsInternal())
+                    IPAddress[] addresses = await resolve(uri.Host, cancellation);
+                    if (addresses.Any(Helper.IsInternal))
                         return (OracleResponseCode.Forbidden, null);
                 }
                 message = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellation);
@@ -81,6 +96,10 @@ class OracleHttpsProtocol : IOracleProtocol
                     message = null;
                 }
             } while (message == null && redirects-- > 0);
+        }
+        catch (HttpRequestException e) when (e.InnerException is PrivateHostException)
+        {
+            return (OracleResponseCode.Forbidden, null);
         }
         catch
         {
@@ -121,6 +140,40 @@ class OracleHttpsProtocol : IOracleProtocol
             return (OracleResponseCode.Error, null);
 
         return (OracleResponseCode.Success, buffer.ToStrictUtf8String(0, read));
+    }
+
+    /// <summary>
+    /// Resolves the host again at connect time and connects only to the addresses checked here,
+    /// so a DNS answer that changes after the request-level check cannot reach a private host.
+    /// Proxy use is disabled when private hosts are forbidden, so restricted requests always use this pinned path.
+    /// </summary>
+    private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context,
+        Func<string, CancellationToken, Task<IPAddress[]>> resolve, CancellationToken cancellation)
+    {
+        var endpoint = context.DnsEndPoint;
+        // UseProxy is fixed when the handler is created, but settings can be reloaded.
+        if (context.InitialRequestMessage.Method == HttpMethod.Connect && OracleSettings.Default?.AllowPrivateHost != true)
+            throw new PrivateHostException();
+
+        IPAddress[] addresses = await resolve(endpoint.Host, cancellation);
+        if (OracleSettings.Default?.AllowPrivateHost != true && addresses.Any(Helper.IsInternal))
+            throw new PrivateHostException();
+
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(addresses, endpoint.Port, cancellation);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class PrivateHostException : Exception
+    {
     }
 
     /// <summary>
