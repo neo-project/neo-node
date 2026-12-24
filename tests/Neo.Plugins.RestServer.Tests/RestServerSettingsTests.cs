@@ -30,6 +30,20 @@ public class RestServerSettingsTests
     }
 
     [TestMethod]
+    public void ShippedConfiguration_AllowsOnlyLoopbackHosts()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "RestServer.json"))
+            .Build();
+
+        RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
+
+        CollectionAssert.AreEquivalent(
+            new[] { "localhost", "127.0.0.1", "[::1]" },
+            RestServerSettings.Current.AllowedHosts);
+    }
+
+    [TestMethod]
     [DataRow("{}", "127.0.0.1")]
     [DataRow("{ \"Port\": 1234 }", "127.0.0.1")]
     [DataRow("{ \"BindAddress\": \"0.0.0.0\" }", "0.0.0.0")]
@@ -38,6 +52,34 @@ public class RestServerSettingsTests
         var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);
         RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
         Assert.AreEqual(IPAddress.Parse(expectedAddress), RestServerSettings.Current.BindAddress);
+    }
+
+    [TestMethod]
+    public void Load_AcceptsSpecificAllowedHosts()
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson(
+            "{ \"AllowedHosts\": [\"node.example.com\"] }");
+
+        RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
+
+        CollectionAssert.AreEqual(
+            new[] { "node.example.com" },
+            RestServerSettings.Current.AllowedHosts);
+    }
+
+    [TestMethod]
+    [DataRow("{ \"AllowedHosts\": [] }")]
+    [DataRow("{ \"AllowedHosts\": [\"\"] }")]
+    [DataRow("{ \"AllowedHosts\": [\"*\"] }")]
+    [DataRow("{ \"AllowedHosts\": [\"0.0.0.0\"] }")]
+    [DataRow("{ \"AllowedHosts\": [\"[::]\"] }")]
+    [DataRow("{ \"AllowedHosts\": [\"localhost\", \"0.0.0.0\"] }")]
+    public void Load_RejectsUnrestrictedAllowedHosts(string settingsJson)
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            RestServerSettings.Load(configuration.GetSection("PluginConfiguration")));
     }
 
     [TestMethod]
@@ -66,5 +108,36 @@ public class RestServerSettingsTests
         Assert.AreEqual(enabled, RestServerSettings.Current.EnableBasicAuthentication);
         Assert.AreEqual(user, RestServerSettings.Current.RestUser);
         Assert.AreEqual(password, RestServerSettings.Current.RestPass);
+    }
+
+    [TestMethod]
+    public void Load_AcceptsTrustedForwarderSettings()
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson("""
+            {
+                "TrustedProxies": ["192.0.2.10"],
+                "TrustedNetworks": ["198.51.100.0/24"]
+            }
+            """);
+
+        RestServerSettings.Load(configuration.GetSection("PluginConfiguration"));
+
+        CollectionAssert.AreEqual(
+            new[] { IPAddress.Parse("192.0.2.10") },
+            RestServerSettings.Current.TrustedProxies);
+        CollectionAssert.AreEqual(
+            new[] { IPNetwork.Parse("198.51.100.0/24") },
+            RestServerSettings.Current.TrustedNetworks);
+    }
+
+    [TestMethod]
+    [DataRow("{ \"TrustedProxies\": [\"not-an-address\"] }")]
+    [DataRow("{ \"TrustedNetworks\": [\"not-a-network\"] }")]
+    public void Load_RejectsInvalidTrustedForwarderSettings(string settingsJson)
+    {
+        var configuration = TestUtility.CreateConfigurationFromJson(settingsJson);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            RestServerSettings.Load(configuration.GetSection("PluginConfiguration")));
     }
 }

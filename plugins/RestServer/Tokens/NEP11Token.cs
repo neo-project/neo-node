@@ -11,6 +11,7 @@
 
 using Neo.Extensions;
 using Neo.Persistence;
+using Neo.Plugins.RestServer.Exceptions;
 using Neo.Plugins.RestServer.Helpers;
 using Neo.SmartContract;
 using Neo.SmartContract.Iterators;
@@ -139,30 +140,56 @@ internal class NEP11Token
         return System.Array.Empty<UInt160>();
     }
 
-    public IEnumerable<byte[]> Tokens()
+    public IEnumerable<byte[]> Tokens(int offset, int count, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var settings = RestServerSettings.Current;
+        if (offset < 0 || count < 1 || count > settings.MaxPageSize || (long)offset + count > settings.MaxEnumerationItems)
+            throw new ArgumentOutOfRangeException(nameof(count));
         if (ContractHelper.GetContractMethod(_snapshot, ScriptHash, "tokens", 0) is null)
             throw new NotImplementedException();
-        if (ScriptHelper.InvokeMethod(_neoSystem.Settings, _snapshot, ScriptHash, "tokens", out var results))
+
+        using var scriptBuilder = new ScriptBuilder();
+        scriptBuilder.EmitDynamicCall(ScriptHash, "tokens", CallFlags.ReadOnly);
+        // Storage.Find iterators are disposed with their engine.
+        using var engine = ApplicationEngine.Run(scriptBuilder.ToArray(), _snapshot,
+            settings: _neoSystem.Settings, gas: settings.MaxGasInvoke);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (engine.State != VMState.HALT || engine.ResultStack.Count == 0 ||
+            engine.ResultStack.Peek() is not InteropInterface result || result.GetInterface<object>() is not IIterator iterator)
+            throw new ApplicationEngineException("NEP-11 tokens() failed to return an iterator.");
+
+        for (var current = 0; current < offset + count; current++)
         {
-            if (results[0].GetInterface<object>() is IIterator iterator)
-            {
-                while (iterator.Next())
-                    yield return iterator.Value(out _).GetSpan().ToArray();
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!iterator.Next())
+                yield break;
+            if (current >= offset)
+                yield return iterator.Value(out _).GetSpan().ToArray();
         }
     }
 
-    public IReadOnlyDictionary<string, StackItem>? Properties(byte[] tokenId)
+    public IReadOnlyDictionary<string, StackItem>? Properties(byte[] tokenId, ref long remainingGas, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(tokenId, nameof(tokenId));
-        if (ContractHelper.GetContractMethod(_snapshot, ScriptHash, "properties", 1) is null)
-            throw new NotImplementedException("no 'properties' with 1 arguments method for NEP-11 contract");
         if (tokenId.Length > 64)
             throw new ArgumentOutOfRangeException(nameof(tokenId));
-        if (ScriptHelper.InvokeMethod(_neoSystem.Settings, _snapshot, ScriptHash, "properties", out var results, tokenId))
+        if (remainingGas <= 0 || _contract.Manifest.Abi.GetMethod("properties", 1) is null)
+            return default;
+
+        using var scriptBuilder = new ScriptBuilder();
+        scriptBuilder.EmitDynamicCall(ScriptHash, "properties", CallFlags.ReadOnly, tokenId);
+        using var engine = ApplicationEngine.Run(
+            scriptBuilder.ToArray(),
+            _snapshot,
+            settings: _neoSystem.Settings,
+            gas: remainingGas);
+        remainingGas = Math.Max(0, remainingGas - engine.FeeConsumed);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (engine.State == VMState.HALT && engine.ResultStack.Count > 0)
         {
-            if (results[0] is Map map)
+            if (engine.ResultStack.Pop() is Map map)
             {
                 return map.ToDictionary(key => key.Key.GetString() ?? throw new ArgumentNullException(), value => value.Value);
             }

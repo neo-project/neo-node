@@ -28,6 +28,7 @@ using Neo.SmartContract;
 using Neo.SmartContract.Native;
 using Neo.VM;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Neo.Plugins.DBFTPlugin.Tests;
 
@@ -336,6 +337,72 @@ public class UT_ConsensusService : TestKit
 
         InvokeConsensusMethod(actor, "OnConsensusPayload", canonical);
         Assert.AreSame(canonical, context.PreparationPayloads[primaryIndex]);
+    }
+
+    [TestMethod]
+    public void TestConsensusServiceRejectsUnauthenticatedHeadersBeforeCaching()
+    {
+        var settings = MockBlockchain.CreateDefaultSettings();
+        var serviceRef = ActorOfAsTestActorRef<ConsensusService>(ConsensusService.Props(neoSystem, settings, testWallet));
+        var actor = serviceRef.UnderlyingActor;
+        InvokeConsensusMethod(actor, "InitializeConsensus", (byte)0);
+        var context = GetConsensusContext(actor);
+        byte validatorIndex = context.Block.PrimaryIndex;
+
+        ExtensiblePayload CreatePayload(RecoveryRequest message, UInt160 sender) => new()
+        {
+            Category = "dBFT",
+            ValidBlockStart = 0,
+            ValidBlockEnd = message.BlockIndex,
+            Sender = sender,
+            Data = message.ToArray(),
+            Witness = new Witness()
+        };
+
+        var futureMessage = new RecoveryRequest
+        {
+            BlockIndex = context.Block.Index + 1,
+            ValidatorIndex = validatorIndex,
+            ViewNumber = context.ViewNumber
+        };
+        var futurePayload = CreatePayload(futureMessage, context.GetSender(validatorIndex));
+        var currentMessage = new RecoveryRequest
+        {
+            BlockIndex = context.Block.Index,
+            ValidatorIndex = validatorIndex,
+            ViewNumber = context.ViewNumber
+        };
+        byte otherValidatorIndex = (byte)((validatorIndex + 1) % context.Validators.Length);
+        var mismatchedSenderPayload = CreatePayload(currentMessage, context.GetSender(otherValidatorIndex));
+
+        InvokeConsensusMethod(actor, "OnConsensusPayload", futurePayload);
+        InvokeConsensusMethod(actor, "OnConsensusPayload", mismatchedSenderPayload);
+
+        var cache = GetMessageCache(context);
+        Assert.IsFalse(cache.TryGetValue(futurePayload, out _));
+        Assert.IsFalse(cache.TryGetValue(mismatchedSenderPayload, out _));
+        Assert.AreEqual(0, GetKnownHashes(actor).Count);
+    }
+
+    [TestMethod]
+    public void ConsensusMessageCacheRotatesOnViewChange()
+    {
+        using var context = new ConsensusContext(neoSystem, MockBlockchain.CreateDefaultSettings(), testWallet);
+        context.Reset(0);
+        var payload = context.CreatePayload(new RecoveryRequest
+        {
+            BlockIndex = context.Block.Index,
+            ValidatorIndex = context.Block.PrimaryIndex,
+            ViewNumber = context.ViewNumber
+        });
+        var originalCache = GetMessageCache(context);
+        Assert.IsTrue(originalCache.TryGetValue(payload, out _));
+
+        context.Reset(1);
+
+        var rotatedCache = GetMessageCache(context);
+        Assert.AreNotSame(originalCache, rotatedCache);
+        Assert.IsFalse(rotatedCache.TryGetValue(payload, out _));
     }
 
     [TestMethod]
@@ -960,6 +1027,45 @@ public class UT_ConsensusService : TestKit
         Assert.AreEqual(delayBefore, (TimeSpan)delayField.GetValue(actor)!);
     }
 
+    [TestMethod]
+    public void Primary_RejectsPrepareResponseAndCommitBeforePrepareRequest()
+    {
+        var service = ActorOfAsTestActorRef<ConsensusService>(ConsensusService.Props(neoSystem, CreateCompatibleSettings(), new TestSigner()));
+        var actor = service.UnderlyingActor;
+        InvokeConsensusMethod(actor, "OnStart");
+        var context = GetConsensusContext(actor);
+        context.MyIndex = context.Block.PrimaryIndex;
+        Assert.IsTrue(context.IsPrimary);
+        Assert.IsFalse(context.RequestSentOrReceived);
+
+        var byzIndex = (byte)((context.Block.PrimaryIndex + 1) % context.Validators.Length);
+        var bogusResponse = WithWitness(context.CreatePayload(new PrepareResponse
+        {
+            BlockIndex = context.Block.Index,
+            ValidatorIndex = byzIndex,
+            ViewNumber = context.ViewNumber,
+            PreparationHash = UInt256.Zero
+        }));
+        var bogusCommit = WithWitness(context.CreatePayload(new Commit
+        {
+            BlockIndex = context.Block.Index,
+            ValidatorIndex = byzIndex,
+            ViewNumber = context.ViewNumber,
+            Signature = new byte[64]
+        }));
+        service.Tell(new Blockchain.RelayResult(bogusResponse, VerifyResult.Succeed));
+        service.Tell(new Blockchain.RelayResult(bogusCommit, VerifyResult.Succeed));
+        Assert.IsNull(context.PreparationPayloads[byzIndex]);
+        Assert.IsNull(context.CommitPayloads[byzIndex]);
+
+        InvokeConsensusMethod(actor, "SendPrepareRequest");
+
+        Assert.IsTrue(context.RequestSentOrReceived);
+        Assert.IsNull(context.PreparationPayloads[byzIndex]);
+        Assert.IsNull(context.CommitPayloads[byzIndex]);
+        Assert.AreEqual(1, context.PreparationPayloads.Count(p => p != null));
+    }
+
     private static ConsensusContext GetConsensusContext(ConsensusService actor)
     {
         return (ConsensusContext)typeof(ConsensusService)
@@ -972,6 +1078,13 @@ public class UT_ConsensusService : TestKit
         return (HashSet<UInt256>)typeof(ConsensusService)
             .GetField("knownHashes", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(actor)!;
+    }
+
+    private static ConditionalWeakTable<ExtensiblePayload, ConsensusMessage> GetMessageCache(ConsensusContext context)
+    {
+        return (ConditionalWeakTable<ExtensiblePayload, ConsensusMessage>)typeof(ConsensusContext)
+            .GetField("cachedMessages", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(context)!;
     }
 
     private static bool GetBooleanField(ConsensusService actor, string fieldName)

@@ -31,6 +31,8 @@ class RpcServerSettings : IPluginSettings
 
 public record RpcServersSettings
 {
+    internal const int DefaultInvokeResultSize = 100 * 1024;
+
     public IPAddress BindAddress { get; init; } = IPAddress.Loopback;
     public ushort Port { get; init; } = 10332;
     public string SslCert { get; init; } = string.Empty;
@@ -42,13 +44,13 @@ public record RpcServersSettings
     public int MaxItemResponseSize { get; init; } = Transaction.MaxTransactionSize;
     public bool AllowDiagnostic { get; init; } = false;
     /// <summary>
-    /// Optional aggregate size limit for invoke result stack items.
+    /// Aggregate size limit for invoke result stack items.
     /// </summary>
-    public int MaxResultStackSize { get; init; } = int.MaxValue;
+    public int MaxResultStackSize { get; init; } = DefaultInvokeResultSize;
     /// <summary>
-    /// Optional aggregate size limit for invoke notification states.
+    /// Aggregate size limit for invoke notification states.
     /// </summary>
-    public int MaxNotificationsSize { get; init; } = int.MaxValue;
+    public int MaxNotificationsSize { get; init; } = DefaultInvokeResultSize;
     public string RpcUser { get; init; } = string.Empty;
     public string RpcPass { get; init; } = string.Empty;
     public bool EnableCors { get; init; } = true;

@@ -619,9 +619,11 @@ public sealed class OracleService : Plugin
             return input.ToStrictUtf8Bytes();
 
         JToken beforeObject = JToken.Parse(input);
-        if (beforeObject is null)
-            throw new FormatException("Cannot apply JSONPath filter to null JSON root.");
-        JArray afterObjects = beforeObject.JsonPath(filterArgs);
+        // A JSON null root parses to a null reference. Evaluate a scalar in its place: the filter is still
+        // validated and, as no selector descends into a scalar, only "$" returns a match.
+        JArray afterObjects = (beforeObject ?? false).JsonPath(filterArgs);
+        if (beforeObject is null && afterObjects.Count > 0)
+            afterObjects[0] = JToken.Null;
         return afterObjects.ToByteArray(false);
     }
 
