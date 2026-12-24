@@ -89,7 +89,8 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
         if (remainingSize <= 0)
             return null;
 
-        var itemBudget = Math.Min(maxItemSize, remainingSize);
+        int separatorSize = count > 0 ? 1 : 0;
+        var itemBudget = Math.Min(maxItemSize, remainingSize - separatorSize);
         var available = itemBudget;
         try
         {
@@ -97,17 +98,21 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
             if (item is InteropInterface interopInterface && interopInterface.GetInterface<object>() is IIterator iterator)
             {
                 Guid id = Guid.NewGuid();
-                session.Iterators.Add(id, iterator);
                 json["interface"] = nameof(IIterator);
                 json["id"] = id.ToString();
+                // ToJson only counted the type. Register the iterator only if its full descriptor fits.
+                available = itemBudget - json.ToByteArray(false).Length;
+                if (available < 0)
+                    throw new InvalidOperationException("Max size reached.");
+                session.Iterators.Add(id, iterator);
             }
-            remainingSize -= itemBudget - available;
+            remainingSize -= itemBudget - available + separatorSize;
             return json;
         }
         catch (Exception ex)
         {
             JToken error = "error: " + ex.Message;
-            var errorSize = error.ToByteArray(false).Length + (count > 0 ? 1 : 0);
+            var errorSize = error.ToByteArray(false).Length + separatorSize;
             if (errorSize > remainingSize)
             {
                 remainingSize = 0;
@@ -115,7 +120,7 @@ internal sealed class InvokeResultJsonSerializer(Session session, int maxItemSiz
             }
 
             // Stop on aggregate overflow. A per-item failure can still leave room for later items.
-            remainingSize = (long)itemBudget - available > remainingSize ? 0 : remainingSize - errorSize;
+            remainingSize = (long)itemBudget - available + separatorSize > remainingSize ? 0 : remainingSize - errorSize;
             return error;
         }
     }
