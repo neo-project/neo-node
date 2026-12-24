@@ -353,4 +353,59 @@ public class UT_RpcModels
 
         Assert.AreEqual(expectedJsonString, actualJsonString);
     }
+
+    [TestMethod]
+    public void TestRpcResponseWithResult()
+    {
+        var response = new RpcResponse()
+        {
+            Id = 1,
+            JsonRpc = "2.0",
+            Result = true,
+        };
+
+        var json = response.ToJson();
+
+        Assert.IsTrue(json.ContainsProperty("id"));
+        Assert.IsTrue(json.ContainsProperty("jsonrpc"));
+        Assert.IsTrue(json.ContainsProperty("result"));
+        Assert.IsFalse(json.ContainsProperty("error"));
+    }
+
+    [TestMethod]
+    public void TestRpcResponseWithNullResult()
+    {
+        var response = new RpcResponse()
+        {
+            Id = 1,
+            JsonRpc = "2.0",
+            Result = null,
+        };
+
+        var json = response.ToJson();
+
+        Assert.IsTrue(json.ContainsProperty("id"));
+        Assert.IsTrue(json.ContainsProperty("jsonrpc"));
+        Assert.IsTrue(json.ContainsProperty("result"));
+        Assert.IsFalse(json.ContainsProperty("error"));
+    }
+
+    [TestMethod]
+    public void TestRpcResponseWithError()
+    {
+        var response = new RpcResponse()
+        {
+            Id = 1,
+            JsonRpc = "2.0",
+            Error = new RpcResponseError() { Code = -32601, Message = "Method not found" },
+            Result = true,
+        };
+
+        var json = response.ToJson();
+
+        Assert.IsTrue(json.ContainsProperty("id"));
+        Assert.IsTrue(json.ContainsProperty("jsonrpc"));
+        Assert.IsTrue(json.ContainsProperty("error"));
+        Assert.IsFalse(json.ContainsProperty("result"));
+    }
 }
