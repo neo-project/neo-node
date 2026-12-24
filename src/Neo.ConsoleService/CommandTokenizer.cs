@@ -88,12 +88,13 @@ public static class CommandTokenizer
         var tokens = new List<CommandToken>();
         var token = new StringBuilder();
         var quoteChar = CommandToken.NoQuoteChar;
-        var addToken = (int index, char quote) =>
+        var tokenStart = 0;
+        void AddToken(int end, char quote)
         {
-            var value = token.ToString();
-            tokens.Add(new CommandToken(index - value.Length, value, quote));
+            tokens.Add(new CommandToken(tokenStart, token.ToString(), quote));
             token.Clear();
-        };
+            tokenStart = end;
+        }
 
         for (var index = 0; index < commandLine.Length; index++)
         {
@@ -108,7 +109,7 @@ public static class CommandTokenizer
             {
                 if (ch == quoteChar)
                 {
-                    addToken(index, quoteChar);
+                    AddToken(index + 1, quoteChar);
                     quoteChar = CommandToken.NoQuoteChar;
                 }
                 else
@@ -129,14 +130,14 @@ public static class CommandTokenizer
             }
             else if (char.IsWhiteSpace(ch))
             {
-                if (token.Length > 0) addToken(index, quoteChar);
+                if (token.Length > 0) AddToken(index, quoteChar);
 
                 token.Append(ch);
                 while (index + 1 < commandLine.Length && char.IsWhiteSpace(commandLine[index + 1]))
                 {
                     token.Append(commandLine[++index]);
                 }
-                addToken(index, quoteChar);
+                AddToken(index + 1, quoteChar);
             }
             else
             {
@@ -146,7 +147,7 @@ public static class CommandTokenizer
 
         if (quoteChar != CommandToken.NoQuoteChar) // uncompleted quote
             throw new ArgumentException($"Unmatched quote({quoteChar})");
-        if (token.Length > 0) addToken(commandLine.Length, quoteChar);
+        if (token.Length > 0) AddToken(commandLine.Length, quoteChar);
         return tokens;
     }
 
