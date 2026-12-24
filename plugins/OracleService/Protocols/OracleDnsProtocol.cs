@@ -43,6 +43,7 @@ class OracleDnsProtocol : IOracleProtocol
     private const int DnsHeaderSize = 12;
     private static readonly MediaTypeHeaderValue DnsMessageMediaType = new("application/dns-message");
     private sealed class ResponseTooLargeException : Exception { }
+    private sealed class UnsupportedContentTypeException : Exception { }
 
     /// <summary>
     /// Represents a parsed DNS resource record from wire format (RFC 1035).
@@ -169,6 +170,10 @@ class OracleDnsProtocol : IOracleProtocol
         {
             return (OracleResponseCode.ResponseTooLarge, null);
         }
+        catch (UnsupportedContentTypeException)
+        {
+            return (OracleResponseCode.ContentTypeNotSupported, null);
+        }
         catch (Exception ex)
         {
             return (OracleResponseCode.Error, ex.Message);
@@ -190,7 +195,7 @@ class OracleDnsProtocol : IOracleProtocol
             answers = dnsResponse.Answers
                 .Select(a => new ResultAnswer
                 {
-                    Name = a.Name.TrimEnd('.'),
+                    Name = a.Name,
                     Type = GetRecordTypeLabel(a.Type),
                     Ttl = 0,
                     Data = FormatRData(a.Type, a.RData)
@@ -274,6 +279,8 @@ class OracleDnsProtocol : IOracleProtocol
         using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellation);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"DoH endpoint returned {(int)response.StatusCode} ({response.StatusCode})");
+        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, DnsMessageMediaType.MediaType, StringComparison.OrdinalIgnoreCase))
+            throw new UnsupportedContentTypeException();
 
         if (response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength > OracleResponse.MaxResultSize)
             throw new ResponseTooLargeException();
@@ -478,20 +485,33 @@ class OracleDnsProtocol : IOracleProtocol
             return;
         }
 
-        string[] labels = name.TrimEnd('.').Split('.');
-        int wireLength = 1; // Root label.
-        foreach (string label in labels)
+        int start = buffer.Count;
+        for (int i = 0; i < name.Length;)
         {
-            if (label.Length == 0)
+            int label = buffer.Count;
+            buffer.Add(0);
+            while (i < name.Length)
+            {
+                char c = name[i++];
+                if (c == '.') break;
+                if (c == '\\')
+                {
+                    if (i == name.Length || name[i] is not ('.' or '\\'))
+                        throw new FormatException("Invalid DNS name escape.");
+                    c = name[i++];
+                }
+                if (!char.IsAscii(c))
+                    throw new FormatException("Use ASCII or Punycode DNS labels.");
+                if (buffer.Count - label > 63)
+                    throw new FormatException("DNS label exceeds 63 octets.");
+                buffer.Add((byte)c);
+            }
+            int length = buffer.Count - label - 1;
+            if (length == 0)
                 throw new FormatException("DNS name contains an empty label.");
-            if (label.Length > 63)
-                throw new FormatException($"DNS label exceeds 63 characters: {label}");
-            byte[] labelBytes = Encoding.ASCII.GetBytes(label);
-            wireLength += labelBytes.Length + 1;
-            if (wireLength > 255)
+            buffer[label] = (byte)length;
+            if (buffer.Count - start + 1 > 255)
                 throw new FormatException("DNS name exceeds 255 octets.");
-            buffer.Add((byte)labelBytes.Length);
-            buffer.AddRange(labelBytes);
         }
         buffer.Add(0x00); // Root label
     }
@@ -513,6 +533,10 @@ class OracleDnsProtocol : IOracleProtocol
         if (message.Id != expectedId)
             throw new FormatException("DNS response ID does not match the query.");
 
+        // A complete standard response has QR=1, OPCODE=0 and TC=0.
+        if ((message.Flags & 0xFA00) != 0x8000)
+            throw new FormatException("Expected a complete standard DNS response.");
+
         ushort qdCount = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(4, 2));
         ushort anCount = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(6, 2));
 
@@ -530,7 +554,7 @@ class OracleDnsProtocol : IOracleProtocol
         ushort questionClass = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(offset + 2, 2));
         offset += 4;
 
-        if (!questionName.TrimEnd('.').Equals(expectedName.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
+        if (!questionName.Equals(expectedName, StringComparison.OrdinalIgnoreCase)
             || questionType != expectedType
             || questionClass != 1)
             throw new FormatException("DNS response question does not match the query.");
@@ -553,8 +577,7 @@ class OracleDnsProtocol : IOracleProtocol
             if (offset + rdLength > data.Length)
                 throw new FormatException("DNS response truncated in RDATA.");
 
-            byte[] rdata = new byte[rdLength];
-            Array.Copy(data, offset, rdata, 0, rdLength);
+            byte[] rdata = ReadRData(data, offset, rdLength, type);
             offset += rdLength;
 
             message.Answers.Add(new DnsResourceRecord
@@ -570,6 +593,34 @@ class OracleDnsProtocol : IOracleProtocol
         return message;
     }
 
+    // Compression pointers refer to the full message. Expand name fields before
+    // copying RDATA so equivalent answers serialize identically across resolvers.
+    private static byte[] ReadRData(byte[] data, int offset, int length, ushort type)
+    {
+        if (type is not (2 or 5 or 6 or 15 or 33))
+            return data.AsSpan(offset, length).ToArray();
+
+        int end = offset + length;
+        int prefix = type switch { 15 => 2, 33 => 6, _ => 0 }; // MX preference or SRV priority, weight, port
+        int suffix = type == 6 ? 20 : 0; // SOA has five 32-bit values after the two names.
+        if (length <= prefix + suffix)
+            throw new FormatException("DNS name missing from RDATA.");
+
+        List<byte> result = [.. data.AsSpan(offset, prefix)];
+        offset += prefix;
+        int names = type == 6 ? 2 : 1;
+        for (int i = 0; i < names; i++)
+        {
+            (string name, int next) = DecodeDnsName(data, offset);
+            EncodeDnsName(result, name);
+            offset = next;
+        }
+        if (offset + suffix != end)
+            throw new FormatException("Invalid DNS RDATA length.");
+        result.AddRange(data.AsSpan(offset, suffix));
+        return [.. result];
+    }
+
     /// <summary>
     /// Decodes a DNS name from wire format, handling compression (RFC 1035 section 4.1.4).
     /// </summary>
@@ -582,8 +633,10 @@ class OracleDnsProtocol : IOracleProtocol
         int wireLength = 1;
         const int maxJumps = 128; // Prevent infinite loops
 
-        while (offset < data.Length)
+        while (true)
         {
+            if (offset >= data.Length)
+                throw new FormatException("DNS name is missing its root label.");
             byte length = data[offset];
 
             if (length == 0)
@@ -628,7 +681,14 @@ class OracleDnsProtocol : IOracleProtocol
             if (name.Length > 0)
                 name.Append('.');
 
-            name.Append(Encoding.ASCII.GetString(data, offset, length));
+            foreach (byte octet in data.AsSpan(offset, length))
+            {
+                char c = (char)octet;
+                if (!char.IsAscii(c))
+                    throw new FormatException("Non-ASCII DNS label.");
+                if (c is '.' or '\\') name.Append('\\');
+                name.Append(char.ToLowerInvariant(c));
+            }
             offset += length;
         }
 
@@ -734,11 +794,29 @@ class OracleDnsProtocol : IOracleProtocol
 
     internal static string BuildQueryName(Uri uri)
     {
-        string dnsName = NormalizeDnsName(uri.GetComponents(UriComponents.Path, UriFormat.Unescaped));
+        string dnsName = uri.GetComponents(UriComponents.Path, UriFormat.Unescaped).Trim('/').Trim();
+        if (HasRootLabel(dnsName))
+        {
+            dnsName = dnsName[..^1];
+            if (HasRootLabel(dnsName))
+                throw new FormatException("DNS name contains an empty label.");
+        }
         if (string.IsNullOrEmpty(dnsName))
             throw new FormatException("dns: URI must include a dnsname.");
+        if (dnsName.Contains('/'))
+            throw new FormatException("dnsname must not contain path segments.");
+        if (!System.Text.Ascii.IsValid(dnsName))
+            throw new FormatException("Use ASCII or Punycode DNS labels.");
+        return dnsName.ToLowerInvariant();
+    }
 
-        return dnsName;
+    private static bool HasRootLabel(string name)
+    {
+        if (!name.EndsWith('.')) return false;
+        int escapes = 0;
+        for (int i = name.Length - 2; i >= 0 && name[i] == '\\'; i--)
+            escapes++;
+        return escapes % 2 == 0;
     }
 
     private static NameValueCollection ParseQueryString(string query)
@@ -772,23 +850,6 @@ class OracleDnsProtocol : IOracleProtocol
         if (classRaw.Equals("IN", StringComparison.OrdinalIgnoreCase) || classRaw == "1")
             return;
         throw new FormatException($"Unsupported DNS class '{classRaw}', only IN is supported.");
-    }
-
-    private static string NormalizeDnsName(string? value)
-    {
-        string? normalized = NormalizeLabel(value?.Trim('/'));
-        if (string.IsNullOrEmpty(normalized))
-            throw new FormatException("dns: URI must include a dnsname.");
-        if (normalized.Contains('/'))
-            throw new FormatException("dnsname must not contain path segments.");
-        return normalized;
-    }
-
-    private static string? NormalizeLabel(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return null;
-        return Uri.UnescapeDataString(value).Trim().Trim('.');
     }
 
     private static int ParseRecordType(NameValueCollection query)

@@ -591,6 +591,80 @@ public class UT_OracleDnsProtocol
 
     #region DNS Name Compression Tests
 
+    private static async Task<(OracleResponseCode, string?)> QueryAsync(string uri, byte[] response)
+    {
+        using var protocol = new OracleDnsProtocol(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(response)
+            {
+                Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/dns-message") }
+            }
+        }));
+        return await protocol.ProcessAsync(new Uri(uri), CancellationToken.None);
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_ExpandsCnameInAddressLookup()
+    {
+        // The CNAME target points to the second label of the question at offset 16.
+        byte[] alias = BuildDnsResponse("www.example.com", 5, 30, [0xc0, 16]);
+        alias[7] = 2; // Two answers
+        alias[30] = 1; // QTYPE A
+        byte[] address = [0xc0, 16, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2, 3, 4];
+        var (code, payload) = await QueryAsync("dns:www.example.com", [.. alias, .. address]);
+        Assert.AreEqual(OracleResponseCode.Success, code);
+        var (_, _, answers) = ParseEnvelope(payload);
+        Assert.AreEqual(2, answers.Count);
+        Assert.AreEqual("1.2.3.4", ParseAnswer(answers[0])[3].GetString());
+        Assert.AreEqual("CNAME", ParseAnswer(answers[1])[1].GetString());
+        Assert.AreEqual(Convert.ToBase64String("\u0007example\u0003com\0"u8), ParseAnswer(answers[1])[3].GetString());
+    }
+
+    [TestMethod]
+    [DataRow(2)]  // NS
+    [DataRow(5)]  // CNAME
+    [DataRow(6)]  // SOA
+    [DataRow(15)] // MX
+    [DataRow(33)] // SRV
+    public async Task ProcessAsync_CanonicalizesNamesInRdata(int recordType)
+    {
+        byte[] prefix = recordType switch { 15 => [0, 10], 33 => [0, 1, 0, 2, 0, 3], _ => [] };
+        byte[] compressed = [.. prefix, 3, (byte)'W', (byte)'W', (byte)'W', 0xc0, 12];
+        List<byte> expanded = [.. prefix];
+        EncodeDnsName(expanded, "www.example.com");
+        if (recordType == 6)
+        {
+            byte[] numbers = Enumerable.Range(1, 20).Select(i => (byte)i).ToArray();
+            compressed = [.. compressed, 0xc0, 12, .. numbers];
+            EncodeDnsName(expanded, "example.com");
+            expanded.AddRange(numbers);
+        }
+
+        var (code, payload) = await QueryAsync($"dns:EXAMPLE.com?TYPE={recordType}",
+            BuildDnsResponse("Example.COM", (ushort)recordType, 30, compressed));
+        var (secondCode, secondPayload) = await QueryAsync($"dns:example.com?TYPE={recordType}",
+            BuildDnsResponse("example.com", (ushort)recordType, 90, [.. expanded]));
+        Assert.AreEqual(OracleResponseCode.Success, code);
+        Assert.AreEqual(OracleResponseCode.Success, secondCode);
+        Assert.AreEqual(secondPayload, payload);
+        var (name, _, answers) = ParseEnvelope(payload);
+        Assert.AreEqual("example.com", name);
+        var answer = ParseAnswer(answers[0]);
+        Assert.AreEqual("example.com", answer[0].GetString());
+        Assert.AreEqual(Convert.ToBase64String(expanded.ToArray()), answer[3].GetString());
+    }
+
+    [TestMethod]
+    [DataRow("03616263")] // Missing root label
+    [DataRow("C00C00")]   // Extra data after the name
+    [DataRow("C0")]       // Incomplete pointer
+    public async Task ProcessAsync_RejectsMalformedCname(string hex)
+    {
+        var (code, _) = await QueryAsync("dns:example.com?TYPE=CNAME",
+            BuildDnsResponse("example.com", 5, 30, Convert.FromHexString(hex)));
+        Assert.AreEqual(OracleResponseCode.Error, code);
+    }
+
     [TestMethod]
     public async Task ProcessAsync_HandlesNameCompression()
     {
@@ -638,6 +712,29 @@ public class UT_OracleDnsProtocol
     #endregion
 
     #region DNS Response Validation Tests
+
+    [TestMethod]
+    public async Task ProcessAsync_RejectsWrongContentType()
+    {
+        using var protocol = new OracleDnsProtocol(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("not a DNS message")
+        }));
+        var (code, _) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
+        Assert.AreEqual(OracleResponseCode.ContentTypeNotSupported, code);
+    }
+
+    [TestMethod]
+    [DataRow(0x01)] // Query
+    [DataRow(0x83)] // Truncated response
+    [DataRow(0x89)] // Non-standard opcode
+    public async Task ProcessAsync_RejectsInvalidFlags(int flags)
+    {
+        byte[] response = BuildDnsResponse("example.com", 1, 30, [1, 2, 3, 4]);
+        response[2] = (byte)flags;
+        var (code, _) = await QueryAsync("dns:example.com", response);
+        Assert.AreEqual(OracleResponseCode.Error, code);
+    }
 
     [TestMethod]
     public async Task ProcessAsync_RejectsMismatchedResponseId()
@@ -1079,6 +1176,52 @@ public class UT_OracleDnsProtocol
     #region URI Parsing Edge Cases
 
     [TestMethod]
+    public void BuildQueryName_UnescapesOnce()
+    {
+        Assert.AreEqual("example%2ecom", OracleDnsProtocol.BuildQueryName(new Uri("dns:example%252ecom")));
+    }
+
+    [TestMethod]
+    public void BuildDnsQuery_PreservesEscapedDots()
+    {
+        string name = OracleDnsProtocol.BuildQueryName(new Uri("dns:foo%5C.bar.example"));
+        byte[] query = OracleDnsProtocol.BuildDnsQuery(name, 1);
+        CollectionAssert.AreEqual("\u0007foo.bar\u0007example\0"u8.ToArray(), query[12..^4]);
+    }
+
+    [TestMethod]
+    [DataRow("dns:foo%5C.", @"foo\.")]
+    [DataRow("dns:foo%5C..", @"foo\.")]
+    [DataRow("dns:foo%5C%5C.", @"foo\\")]
+    public void BuildQueryName_OnlyStripsUnescapedRootDot(string url, string expected)
+    {
+        Assert.AreEqual(expected, OracleDnsProtocol.BuildQueryName(new Uri(url)));
+    }
+
+    [TestMethod]
+    public void BuildQueryName_RejectsRepeatedRootDot()
+    {
+        Assert.ThrowsExactly<FormatException>(() => OracleDnsProtocol.BuildQueryName(new Uri("dns:example.com..")));
+    }
+
+    [TestMethod]
+    public void BuildDnsQuery_RejectsNonAsciiLabels()
+    {
+        Assert.ThrowsExactly<FormatException>(() => OracleDnsProtocol.BuildQueryName(new Uri("dns:m%C3%BCnchen.example")));
+        Assert.ThrowsExactly<FormatException>(() => OracleDnsProtocol.BuildDnsQuery("münchen.example", 1));
+    }
+
+    [TestMethod]
+    public void BuildDnsQuery_LimitsDecodedLabelLength()
+    {
+        string label = new string('a', 62) + @"\.";
+        byte[] query = OracleDnsProtocol.BuildDnsQuery(label, 1);
+        Assert.AreEqual(63, (int)query[12]);
+        Assert.AreEqual((byte)'.', query[75]);
+        Assert.ThrowsExactly<FormatException>(() => OracleDnsProtocol.BuildDnsQuery(label + "a", 1));
+    }
+
+    [TestMethod]
     public void BuildQueryName_HandlesPercentEncoding()
     {
         // %2e is encoded dot
@@ -1119,14 +1262,13 @@ public class UT_OracleDnsProtocol
         });
         using var protocol = new OracleDnsProtocol(handler);
 
-        // Use authority syntax: dns://example.com/domain
         (OracleResponseCode code, _) = await protocol.ProcessAsync(
-            new Uri("dns://example.com/example.com?TYPE=A"),
+            new Uri("dns://8.8.8.8/example.com?TYPE=A"),
             CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         Assert.IsNotNull(capturedUri);
-        Assert.AreEqual("example.com", capturedUri!.Host);
+        Assert.AreEqual("8.8.8.8", capturedUri!.Host);
         Assert.AreEqual("/dns-query", capturedUri.AbsolutePath);
         Assert.AreEqual("https", capturedUri.Scheme);
     }
@@ -1159,7 +1301,7 @@ public class UT_OracleDnsProtocol
         Assert.AreEqual(OracleResponseCode.Success, code);
         Assert.IsNotNull(capturedUri);
         // Should use the configured endpoint from LoadSettings()
-        Assert.AreEqual("example.com", capturedUri!.Host);
+        Assert.AreEqual("1.1.1.1", capturedUri!.Host);
     }
 
     [TestMethod]
@@ -1329,7 +1471,7 @@ public class UT_OracleDnsProtocol
             ["PluginConfiguration:Https:Timeout"] = "5000",
             ["PluginConfiguration:NeoFS:EndPoint"] = "http://127.0.0.1:8080",
             ["PluginConfiguration:NeoFS:Timeout"] = "15000",
-            ["PluginConfiguration:Dns:EndPoint"] = "https://example.com/dns-query",
+            ["PluginConfiguration:Dns:EndPoint"] = "https://1.1.1.1/dns-query",
             ["PluginConfiguration:Dns:Timeout"] = "3000"
         };
         IConfigurationSection section = new ConfigurationBuilder()
