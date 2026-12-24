@@ -21,6 +21,9 @@ public class HelperTests
     [DataRow("127.0.0.1", true)]
     [DataRow("127.255.255.255", true)]
     [DataRow("0.0.0.0", true)] // IPAddress.Any
+    [DataRow("0.1.2.3", true)]
+    [DataRow("0.255.255.255", true)]
+    [DataRow("1.0.0.0", false)]
     [DataRow("255.255.255.255", true)] // IPAddress.Broadcast
 
     // --- IPv4 Private Networks ---
@@ -44,17 +47,24 @@ public class HelperTests
     [DataRow("fec0::1", true)] // Site-Local
 
     // --- IPv4-Mapped IPv6 ---
+    [DataRow("::ffff:0.0.0.0", true)]
+    [DataRow("::ffff:0.1.2.3", true)]
+    [DataRow("::ffff:255.255.255.255", true)]
     [DataRow("::ffff:192.168.1.1", true)]
     [DataRow("::ffff:10.0.0.1", true)]
     [DataRow("::ffff:8.8.8.8", false)] // Public IP mapped
 
-    // --- 6to4 Encapsulated (The fixed bug) ---
+    // --- 6to4 Encapsulated ---
+    [DataRow("2002:0000:0000::", true)]
+    [DataRow("2002:0001:0203::", true)]
+    [DataRow("2002:FFFF:FFFF::", true)]
     [DataRow("2002:C0A8:0101::", true)] // 6to4 embedding 192.168.1.1
     [DataRow("2002:0A00:0001::", true)] // 6to4 embedding 10.0.0.1
     [DataRow("2002:AC10:0001::", true)] // 6to4 embedding 172.16.0.1
     [DataRow("2002:0808:0808::", false)] // 6to4 embedding 8.8.8.8 (Public)
 
     // --- NAT64 (64:ff9b::/96, 64:ff9b:1::/48) ---
+    [DataRow("64:ff9b::0.1.2.3", true)]
     [DataRow("64:ff9b::a9fe:a9fe", true)] // NAT64 embedding 169.254.169.254
     [DataRow("64:ff9b::a00:5", true)] // NAT64 embedding 10.0.0.5
     [DataRow("64:ff9b::7f00:1", true)] // NAT64 embedding 127.0.0.1
