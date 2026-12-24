@@ -10,6 +10,10 @@ on:
 env:
   DOTNET_VERSION: 10.0.x
 
+# PR and merge-queue jobs must not receive write or OIDC permissions.
+permissions:
+  contents: read
+
 jobs:
 
   Test:
@@ -20,6 +24,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
     - name: Setup .NET Core
       uses: actions/setup-dotnet@v6.1.0
       with:
@@ -44,7 +50,7 @@ jobs:
         forfiles /p tests /m *.csproj /s /c "cmd /c dotnet add @PATH package coverlet.msbuild"
         dotnet test /p:CollectCoverage=true /p:CoverletOutput='${{ github.workspace }}/TestResults/coverage/' /p:MergeWith='${{ github.workspace }}/TestResults/coverage/coverage.json' /p:CoverletOutputFormat=lcov%2cjson -m:1
     - name: Codecov
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && github.event_name == 'push'
       uses: codecov/codecov-action@v6
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
@@ -59,6 +65,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
     - name: Setup .NET Core
       uses: actions/setup-dotnet@v6.1.0
       with:
@@ -123,7 +131,7 @@ jobs:
         echo "Packed packages are ready; skip nuget.org push."
 
   Release:
-    if: github.event_name != 'merge_group' && github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
     needs: Test
     runs-on: ubuntu-latest
     permissions:

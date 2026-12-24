@@ -34,7 +34,9 @@ static class Helper
     /// - Benchmarking: 198.18.0.0/15
     /// - Local-use NAT64: 64:ff9b:1::/48
     /// - Unique/Site Local IPv6: fc00::/7, fec0::/10
-    /// - Wildcards / Broadcast: 0.0.0.0, 255.255.255.255, ::
+    /// - This network: 0.0.0.0/8
+    /// - Limited broadcast: 255.255.255.255
+    /// - Unspecified IPv6: ::
     /// </remarks>
     /// <param name="ipAddress">The IP address to evaluate.</param>
     /// <returns>True if the address is internal; otherwise, false.</returns>
@@ -43,7 +45,6 @@ static class Helper
         // Basic checks
         if (IPAddress.IsLoopback(ipAddress)) return true;
         if (IPAddress.Broadcast.Equals(ipAddress)) return true;
-        if (IPAddress.Any.Equals(ipAddress)) return true;
         if (IPAddress.IPv6Any.Equals(ipAddress)) return true;
         if (IPAddress.IPv6Loopback.Equals(ipAddress)) return true;
         if (ipAddress.IsIPv6LinkLocal) return true;
@@ -53,7 +54,7 @@ static class Helper
         // Handle IPv4 mapped into IPv6 (e.g., ::ffff:127.0.0.1)
         if (ipAddress.IsIPv4MappedToIPv6)
         {
-            ipAddress = ipAddress.MapToIPv4();
+            return ipAddress.MapToIPv4().IsInternal();
         }
 
         var ip = ipAddress.GetAddressBytes();
@@ -61,10 +62,7 @@ static class Helper
         // Handle 6to4 prefix (2002::/16) embedding an IPv4 address
         if (ipAddress.AddressFamily == AddressFamily.InterNetworkV6 && ip[0] == 0x20 && ip[1] == 0x02)
         {
-            // Extract the embedded IPv4 bytes (bytes 2 to 5)
-            var extractedMipv4 = new byte[] { ip[2], ip[3], ip[4], ip[5] };
-            ipAddress = new IPAddress(extractedMipv4);
-            ip = ipAddress.GetAddressBytes();
+            return new IPAddress(ip.AsSpan(2, 4)).IsInternal();
         }
 
         // Handle NAT64 prefixes (64:ff9b::/96 embeds an IPv4 address in the last 4 bytes)
@@ -83,7 +81,7 @@ static class Helper
         {
             return ip[0] switch
             {
-                10 or 127 => true,
+                0 or 10 or 127 => true,
                 169 => ip[1] == 254,                // Link-local (APIPA)
                 172 => ip[1] >= 16 && ip[1] < 32,   // Private class B
                 192 => ip[1] == 168,                // Private class C
