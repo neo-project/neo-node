@@ -9,8 +9,11 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Moq;
+using Neo.Extensions;
 using Neo.Json;
 using Neo.SmartContract;
+using Neo.SmartContract.Iterators;
 using Neo.VM;
 using Neo.VM.Types;
 using VMArray = Neo.VM.Types.Array;
@@ -136,6 +139,47 @@ public partial class UT_RpcServer
 
         Assert.AreEqual(nameof(ByteString), serializer.ResultStack(session.Engine.ResultStack)[0]["type"].AsString());
         Assert.AreEqual("test", serializer.Notifications([notification])[0]["eventname"].AsString());
+    }
+
+    [TestMethod]
+    public void TestInvokeResultJsonSerializerCountsIteratorMetadata()
+    {
+        using var session = new Session(_neoSystem, [(byte)OpCode.RET], null, null, _rpcServerSettings.MaxGasInvoke, null);
+        var iterator = Mock.Of<IIterator>();
+        session.Engine.ResultStack.Push(new InteropInterface(iterator));
+        var expected = new JObject
+        {
+            ["type"] = nameof(InteropInterface),
+            ["interface"] = nameof(IIterator),
+            ["id"] = Guid.Empty.ToString()
+        };
+        int size = expected.ToByteArray(false).Length;
+
+        foreach (var (perItem, aggregate) in new[] { (size - 1, size), (size, size - 1) })
+        {
+            var limited = new InvokeResultJsonSerializer(session, perItem, aggregate, int.MaxValue);
+            Assert.AreEqual("error: Max size reached.", limited.ResultStack(session.Engine.ResultStack)[0].AsString());
+            Assert.IsEmpty(session.Iterators);
+        }
+
+        var exact = new InvokeResultJsonSerializer(session, size, size, int.MaxValue);
+        var result = exact.ResultStack(session.Engine.ResultStack);
+        Assert.AreEqual(size, result[0].ToByteArray(false).Length);
+        Assert.AreSame(iterator, session.Iterators[Guid.Parse(result[0]["id"].AsString())]);
+    }
+
+    [TestMethod]
+    public void TestInvokeResultJsonSerializerCountsSeparatorsBetweenItems()
+    {
+        using var session = new Session(_neoSystem, [(byte)OpCode.PUSH1, (byte)OpCode.DUP], null, null, _rpcServerSettings.MaxGasInvoke, null);
+        int size = ((StackItem)1).ToJson().ToByteArray(false).Length;
+        var shortBudget = new InvokeResultJsonSerializer(session, size, 2 * size, int.MaxValue);
+        var exact = new InvokeResultJsonSerializer(session, size, 2 * size + 1, int.MaxValue);
+
+        var limited = shortBudget.ResultStack(session.Engine.ResultStack);
+        Assert.AreEqual("error: Max size reached.", limited[1].AsString());
+        var result = exact.ResultStack(session.Engine.ResultStack);
+        Assert.AreEqual(nameof(Integer), result[1]["type"].AsString());
     }
 
     [TestMethod]

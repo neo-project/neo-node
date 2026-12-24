@@ -44,13 +44,18 @@ public class RpcResponse
 
     public JObject ToJson()
     {
-        return new()
+        var json = new JObject
         {
             ["id"] = Id,
-            ["jsonrpc"] = JsonRpc,
-            ["error"] = Error?.ToJson(),
-            ["result"] = Result
+            ["jsonrpc"] = JsonRpc
         };
+
+        if (Error is null)
+            json["result"] = Result;
+        else
+            json["error"] = Error.ToJson();
+
+        return json;
     }
 }
 
