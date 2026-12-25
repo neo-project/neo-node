@@ -291,4 +291,53 @@ public class UT_NodeDiagnosticsSettings
         """)));
     }
 
+    [TestMethod]
+    [DataRow("ErrorCollector", "CustomWebhook")]
+    [DataRow("StatusMonitor", "CustomWebhook")]
+    [DataRow("Notification", "CustomWebhook")]
+    [DataRow("ErrorCollector", "Sentry")]
+    [DataRow("ErrorCollector", "GoogleCloudErrorReporting")]
+    public void Load_RejectsGetMethodForPayloadBasedProviders(string kind, string provider)
+    {
+        Assert.ThrowsExactly<ArgumentException>(() => NodeDiagnosticsSettings.Load(BuildSection($$"""
+        {
+          "PluginConfiguration": {
+            "Sinks": [
+              {
+                "Name": "payload-get",
+                "Kind": "{{kind}}",
+                "Provider": "{{provider}}",
+                "Endpoint": "https://collector.example/v1/events",
+                "Method": "GET"
+              }
+            ]
+          }
+        }
+        """)));
+    }
+
+    [TestMethod]
+    [DataRow("BetterStackHeartbeat")]
+    [DataRow("HealthchecksHeartbeat")]
+    public void Load_AllowsGetMethodForHeartbeatProviders(string provider)
+    {
+        NodeDiagnosticsSettings.Load(BuildSection($$"""
+        {
+          "PluginConfiguration": {
+            "Sinks": [
+              {
+                "Name": "heartbeat-get",
+                "Kind": "StatusMonitor",
+                "Provider": "{{provider}}",
+                "Endpoint": "https://uptime.example/heartbeat/abcd",
+                "Method": "GET"
+              }
+            ]
+          }
+        }
+        """));
+
+        Assert.AreEqual("GET", NodeDiagnosticsSettings.Default.Sinks.Single().Method);
+    }
+
 }

@@ -33,9 +33,9 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     private long _droppedEvents;
     private readonly Lock _dropWarningLock = new();
     private DateTimeOffset _lastDropWarning = DateTimeOffset.MinValue;
-    private int _queuedEvents;
     private readonly Lock _livenessLock = new();
     private uint? _lastObservedBlockHeight;
+    private uint? _lastObservedHeaderHeight;
     private DateTimeOffset? _lastBlockAdvanceAt;
     private uint? _lastReportedConsensusStallHeight;
     private readonly HashSet<int> _reportedConsensusStallSinkIndices = [];
@@ -46,7 +46,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     internal NodeDiagnosticsDispatcher(NodeDiagnosticsSettings settings, HttpClient httpClient, bool disposeClient = false)
         : this(settings, () => null, httpClient, disposeClient) { }
 
-    private NodeDiagnosticsDispatcher(NodeDiagnosticsSettings settings, Func<NeoSystem?> systemProvider, HttpClient httpClient, bool disposeClient)
+    internal NodeDiagnosticsDispatcher(NodeDiagnosticsSettings settings, Func<NeoSystem?> systemProvider, HttpClient httpClient, bool disposeClient = false)
     {
         _settings = settings;
         _systemProvider = systemProvider;
@@ -56,7 +56,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropWrite
+            FullMode = BoundedChannelFullMode.Wait
         });
     }
 
@@ -74,31 +74,12 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     public bool TryEnqueue(NodeDiagnosticsEvent nodeEvent)
     {
         if (!_settings.Enabled || !_settings.HasEventSinks) return false;
+        if (!_settings.Sinks.Any(sink => sink.Accepts(nodeEvent))) return false;
         nodeEvent = EnrichWithNodeState(nodeEvent);
 
-        // The channel discards new writes once it is full (DropWrite), so occupancy is
-        // tracked here to keep drop accounting and the returned result accurate.
-        bool queued;
-        lock (_dropWarningLock)
-        {
-            if (_queuedEvents < _settings.MaxQueueSize)
-            {
-                _queuedEvents++;
-                queued = true;
-            }
-            else
-            {
-                queued = false;
-            }
-        }
-        if (queued && _channel.Writer.TryWrite(nodeEvent)) return true;
-        if (queued)
-        {
-            lock (_dropWarningLock)
-            {
-                _queuedEvents--;
-            }
-        }
+        // FullMode.Wait makes TryWrite return false immediately when full without blocking.
+        if (_channel.Writer.TryWrite(nodeEvent)) return true;
+
         WarnOnDrop();
         return false;
     }
@@ -121,7 +102,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
 
     public bool SendNow(NodeDiagnosticsEvent nodeEvent)
     {
-        if (!_settings.Enabled) return false;
+        if (!_settings.Enabled || !_settings.Sinks.Any(sink => sink.Accepts(nodeEvent))) return false;
         nodeEvent = EnrichWithNodeState(nodeEvent);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(_settings.FlushTimeoutMilliseconds));
         try
@@ -139,19 +120,19 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     internal Task<bool> SendHeartbeatAsync(CancellationToken cancellationToken)
     {
         var system = _systemProvider();
-        return SendEventsAsync([NodeDiagnosticsEvent.Heartbeat(_settings, system, GetNodeState(system, DateTimeOffset.UtcNow))], cancellationToken);
+        return SendEventsAsync([NodeDiagnosticsEvent.Heartbeat(_settings, system, RefreshNodeState(system, DateTimeOffset.UtcNow))], cancellationToken);
     }
 
-    internal void RecordBlockPersisted(uint blockIndex) =>
-        RecordBlockPersisted(blockIndex, DateTimeOffset.UtcNow);
+    internal void RecordBlockPersisted(uint blockIndex, uint? headerHeight = null) =>
+        RecordBlockPersisted(blockIndex, DateTimeOffset.UtcNow, headerHeight);
 
-    internal void RecordBlockPersisted(uint blockIndex, DateTimeOffset timestamp) =>
-        ObserveBlockHeight(blockIndex, timestamp);
+    internal void RecordBlockPersisted(uint blockIndex, DateTimeOffset timestamp, uint? headerHeight = null) =>
+        ObserveBlockHeight(blockIndex, timestamp, headerHeight);
 
     internal async Task<bool> SendConsensusStallIfNeededAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
         var system = _systemProvider();
-        var nodeState = GetNodeState(system, now);
+        var nodeState = RefreshNodeState(system, now);
         if (nodeState.BlockHeight is not { } blockHeight || nodeState.SecondsSinceLastBlockAdvance is null)
             return false;
         if (nodeState.SecondsSinceLastBlockAdvance.Value < _settings.ConsensusStallThresholdSeconds)
@@ -184,15 +165,11 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
             .ToArray();
         if (sinks.Length == 0) return false;
 
-        var allSucceeded = true;
-        foreach (var sink in sinks)
-        {
-            var selected = events.Where(sink.Accepts).ToArray();
-            var sent = await SendToSinkAsync(sink, selected, cancellationToken).ConfigureAwait(false);
-            allSucceeded &= sent;
-        }
+        var results = await Task.WhenAll(
+            sinks.Select(sink => SendToSinkAsync(sink, events.Where(sink.Accepts).ToArray(), cancellationToken)))
+            .ConfigureAwait(false);
 
-        return allSucceeded;
+        return results.All(static sent => sent);
     }
 
     private async Task<bool> SendToSinkAsync(NodeDiagnosticsSinkSettings sink, IReadOnlyList<NodeDiagnosticsEvent> events, CancellationToken cancellationToken)
@@ -263,7 +240,16 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
             }
 
             if (attempt < _settings.MaxRetries)
-                await Task.Delay(_settings.RetryDelay, cancellationToken).ConfigureAwait(false);
+            {
+                try
+                {
+                    await Task.Delay(_settings.RetryDelay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return false;
+                }
+            }
         }
 
         return false;
@@ -351,7 +337,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     private NodeDiagnosticsEvent EnrichWithNodeState(NodeDiagnosticsEvent nodeEvent)
     {
         if (nodeEvent.BlockHeight is not null) return nodeEvent;
-        var state = GetNodeState(_systemProvider(), DateTimeOffset.UtcNow);
+        var state = GetCachedNodeState(DateTimeOffset.UtcNow);
         return nodeEvent with
         {
             BlockHeight = state.BlockHeight,
@@ -360,18 +346,15 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
         };
     }
 
-    private NodeDiagnosticsNodeState GetNodeState(NeoSystem? system, DateTimeOffset now)
+    private NodeDiagnosticsNodeState RefreshNodeState(NeoSystem? system, DateTimeOffset now)
     {
-        uint? blockHeight = null;
-        uint? headerHeight = null;
-
         if (system is not null)
         {
             try
             {
-                blockHeight = NativeContract.Ledger.CurrentIndex(system.StoreView);
-                headerHeight = system.HeaderCache.Last?.Index ?? blockHeight;
-                ObserveBlockHeight(blockHeight.Value, now);
+                var blockHeight = NativeContract.Ledger.CurrentIndex(system.StoreView);
+                var headerHeight = system.HeaderCache.Last?.Index ?? blockHeight;
+                ObserveBlockHeight(blockHeight, now, headerHeight);
             }
             catch (Exception ex)
             {
@@ -379,11 +362,18 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
             }
         }
 
+        return GetCachedNodeState(now);
+    }
+
+    private NodeDiagnosticsNodeState GetCachedNodeState(DateTimeOffset now)
+    {
         uint? lastObservedBlockHeight;
+        uint? lastObservedHeaderHeight;
         DateTimeOffset? lastBlockAdvanceAt;
         lock (_livenessLock)
         {
             lastObservedBlockHeight = _lastObservedBlockHeight;
+            lastObservedHeaderHeight = _lastObservedHeaderHeight;
             lastBlockAdvanceAt = _lastBlockAdvanceAt;
         }
 
@@ -392,15 +382,20 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
             : Math.Max(0, (int)(now - lastBlockAdvanceAt.Value).TotalSeconds);
 
         return new NodeDiagnosticsNodeState(
-            blockHeight ?? lastObservedBlockHeight,
-            headerHeight,
+            lastObservedBlockHeight,
+            lastObservedHeaderHeight,
             secondsSinceLastBlockAdvance);
     }
 
-    private void ObserveBlockHeight(uint blockHeight, DateTimeOffset timestamp)
+    private void ObserveBlockHeight(uint blockHeight, DateTimeOffset timestamp, uint? headerHeight = null)
     {
         lock (_livenessLock)
         {
+            if (headerHeight is not null)
+                _lastObservedHeaderHeight = headerHeight;
+            else if (_lastObservedHeaderHeight is not null && _lastObservedHeaderHeight.Value < blockHeight)
+                _lastObservedHeaderHeight = blockHeight;
+
             if (_lastObservedBlockHeight == blockHeight) return;
             _lastObservedBlockHeight = blockHeight;
             _lastBlockAdvanceAt = timestamp;
@@ -452,13 +447,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
             while (await _channel.Reader.WaitToReadAsync(_shutdown.Token).ConfigureAwait(false))
             {
                 while (batch.Count < _settings.BatchSize && _channel.Reader.TryRead(out var nodeEvent))
-                {
-                    lock (_dropWarningLock)
-                    {
-                        _queuedEvents--;
-                    }
                     batch.Add(nodeEvent);
-                }
 
                 if (batch.Count == 0) continue;
 

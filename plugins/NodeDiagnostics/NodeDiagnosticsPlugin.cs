@@ -131,5 +131,5 @@ public sealed class NodeDiagnosticsPlugin : Plugin
     }
 
     private void Blockchain_Committed_Handler(NeoSystem system, Block block) =>
-        _dispatcher?.RecordBlockPersisted(block.Index);
+        _dispatcher?.RecordBlockPersisted(block.Index, system.HeaderCache.Last?.Index ?? block.Index);
 }

@@ -116,8 +116,11 @@ internal sealed class NodeDiagnosticsSinkSettings
         return uri;
     }
 
+    private static bool IsBodylessHeartbeatProvider(NodeDiagnosticsProvider provider) =>
+        provider is NodeDiagnosticsProvider.BetterStackHeartbeat or NodeDiagnosticsProvider.HealthchecksHeartbeat;
+
     private static string GetDefaultMethod(NodeDiagnosticsProvider provider) =>
-        provider is NodeDiagnosticsProvider.BetterStackHeartbeat or NodeDiagnosticsProvider.HealthchecksHeartbeat ? "GET" : "POST";
+        IsBodylessHeartbeatProvider(provider) ? "GET" : "POST";
 
     private static NodeDiagnosticsSeverity ParseSeverity(string severity) =>
         severity.ToLowerInvariant() switch
@@ -134,14 +137,23 @@ internal sealed class NodeDiagnosticsSinkSettings
             throw new ArgumentException("Sink name cannot be empty.", nameof(Name));
         if (string.IsNullOrWhiteSpace(Method))
             throw new ArgumentException("Method cannot be empty.", nameof(Method));
-        if (Enabled && Method != "GET" && Method != "POST" && Method != "PUT")
-            throw new ArgumentException("Method must be GET, POST, or PUT.", nameof(Method));
+        if (Enabled)
+        {
+            if (IsBodylessHeartbeatProvider(Provider))
+            {
+                if (Method != "GET" && Method != "POST" && Method != "PUT")
+                    throw new ArgumentException("Method must be GET, POST, or PUT.", nameof(Method));
+            }
+            else if (Method != "POST" && Method != "PUT")
+            {
+                throw new ArgumentException("Method must be POST or PUT for payload-based providers.", nameof(Method));
+            }
+        }
         if (!string.IsNullOrEmpty(Token) && string.IsNullOrWhiteSpace(TokenHeader))
             throw new ArgumentException("TokenHeader cannot be empty when Token is configured.", nameof(TokenHeader));
         if (Enabled && Endpoint!.Scheme != Uri.UriSchemeHttps)
             throw new ArgumentException("Endpoint must use HTTPS.", nameof(Endpoint));
-        if (Provider is NodeDiagnosticsProvider.BetterStackHeartbeat or NodeDiagnosticsProvider.HealthchecksHeartbeat
-            && Kind != NodeDiagnosticsSinkKind.StatusMonitor)
+        if (IsBodylessHeartbeatProvider(Provider) && Kind != NodeDiagnosticsSinkKind.StatusMonitor)
             throw new ArgumentException("Heartbeat providers must use StatusMonitor sinks.", nameof(Kind));
         if (Provider is NodeDiagnosticsProvider.Sentry or NodeDiagnosticsProvider.GoogleCloudErrorReporting
             && Kind != NodeDiagnosticsSinkKind.ErrorCollector)

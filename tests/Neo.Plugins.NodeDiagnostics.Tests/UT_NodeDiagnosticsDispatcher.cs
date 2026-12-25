@@ -47,13 +47,13 @@ public class UT_NodeDiagnosticsDispatcher
 
         Assert.IsTrue(sent);
         Assert.HasCount(2, handler.Requests);
-        Assert.AreEqual("https://collector.example/v1/events", handler.Requests[0].RequestUri!.ToString());
-        Assert.AreEqual("Bearer collector-token", handler.Requests[0].Headers.GetValues("Authorization").Single());
-        Assert.IsTrue(handler.Requests[0].Headers.UserAgent.ToString().StartsWith("Neo.NodeDiagnostics/", StringComparison.Ordinal));
-        Assert.AreEqual("https://notify.example/hooks/node", handler.Requests[1].RequestUri!.ToString());
-        Assert.AreEqual("Bearer notify-token", handler.Requests[1].Headers.GetValues("Authorization").Single());
+        var collector = handler.GetCaptured("https://collector.example/v1/events");
+        var notify = handler.GetCaptured("https://notify.example/hooks/node");
+        Assert.AreEqual("Bearer collector-token", collector.Request.Headers.GetValues("Authorization").Single());
+        Assert.IsTrue(collector.Request.Headers.UserAgent.ToString().StartsWith("Neo.NodeDiagnostics/", StringComparison.Ordinal));
+        Assert.AreEqual("Bearer notify-token", notify.Request.Headers.GetValues("Authorization").Single());
 
-        using var document = JsonDocument.Parse(handler.Bodies[0]);
+        using var document = JsonDocument.Parse(collector.Body);
         Assert.AreEqual("neo-node", document.RootElement.GetProperty("serviceName").GetString());
         Assert.AreEqual("unit-test", document.RootElement.GetProperty("environment").GetString());
         Assert.AreEqual("node-1", document.RootElement.GetProperty("nodeName").GetString());
@@ -390,6 +390,28 @@ public class UT_NodeDiagnosticsDispatcher
     }
 
     [TestMethod]
+    public void TryEnqueue_ReturnsFalseForFatalOnlyCollectorOnErrorEvent()
+    {
+        var settings = NodeDiagnosticsSettings.Create(
+            sinks:
+            [
+                new NodeDiagnosticsSinkSettings(
+                    "fatal-only",
+                    NodeDiagnosticsSinkKind.ErrorCollector,
+                    NodeDiagnosticsProvider.CustomWebhook,
+                    new Uri("https://collector.example/v1/events"),
+                    minimumSeverity: NodeDiagnosticsSeverity.Fatal)
+            ]);
+        using var client = new HttpClient(new TestHttpMessageHandler());
+        using var dispatcher = new NodeDiagnosticsDispatcher(settings, client);
+        var errorEvent = NodeDiagnosticsEvent.FromException("UnobservedTaskException", new InvalidOperationException("non-fatal"), false, settings, null);
+        var fatalEvent = NodeDiagnosticsEvent.FromException("UnhandledException", new InvalidOperationException("fatal"), true, settings, null);
+
+        Assert.IsFalse(dispatcher.TryEnqueue(errorEvent));
+        Assert.IsTrue(dispatcher.TryEnqueue(fatalEvent));
+    }
+
+    [TestMethod]
     public async Task SendEventsAsync_RetriesAndReturnsTrueAfterTransientFailure()
     {
         var handler = new TestHttpMessageHandler();
@@ -468,40 +490,179 @@ public class UT_NodeDiagnosticsDispatcher
         Assert.IsFalse(dispatcher.SendNow(nodeEvent));
     }
 
+    [TestMethod]
+    public void SendNow_DeliversToHealthySinkWhenFirstSinkTimesOut()
+    {
+        var handler = new AsyncPerEndpointHttpMessageHandler(async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/slow")
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        using var client = new HttpClient(handler);
+        var settings = NodeDiagnosticsSettings.Create(
+            sinks:
+            [
+                new NodeDiagnosticsSinkSettings(
+                    "slow-sink",
+                    NodeDiagnosticsSinkKind.ErrorCollector,
+                    NodeDiagnosticsProvider.CustomWebhook,
+                    new Uri("https://slow.example/slow")),
+                new NodeDiagnosticsSinkSettings(
+                    "healthy-sink",
+                    NodeDiagnosticsSinkKind.Notification,
+                    NodeDiagnosticsProvider.CustomWebhook,
+                    new Uri("https://healthy.example/ok"))
+            ],
+            maxRetries: 2,
+            retryDelayMilliseconds: 50,
+            requestTimeoutMilliseconds: 500,
+            flushTimeoutMilliseconds: 150);
+        using var dispatcher = new NodeDiagnosticsDispatcher(settings, client);
+        var nodeEvent = NodeDiagnosticsEvent.FromException("UnhandledException", new InvalidOperationException("fatal crash"), true, settings, null);
+
+        var sent = dispatcher.SendNow(nodeEvent);
+
+        Assert.IsFalse(sent);
+        Assert.AreEqual(1, handler.CountFor("/ok"));
+        using var document = JsonDocument.Parse(handler.BodiesFor("/ok").Single());
+        var item = document.RootElement.GetProperty("events")[0];
+        Assert.AreEqual("fatal", item.GetProperty("severity").GetString());
+        Assert.AreEqual("fatal crash", item.GetProperty("message").GetString());
+    }
+
+    [TestMethod]
+    public void ExceptionHandlers_UseCachedNodeStateWithoutQueryingSystem()
+    {
+        var handler = new TestHttpMessageHandler();
+        using var client = new HttpClient(handler);
+        var settings = NodeDiagnosticsSettings.Create(
+            sinks:
+            [
+                new NodeDiagnosticsSinkSettings(
+                    "custom-errors",
+                    NodeDiagnosticsSinkKind.ErrorCollector,
+                    NodeDiagnosticsProvider.CustomWebhook,
+                    new Uri("https://collector.example/v1/events"))
+            ]);
+        var providerCalls = 0;
+        using var dispatcher = new NodeDiagnosticsDispatcher(
+            settings,
+            () =>
+            {
+                Interlocked.Increment(ref providerCalls);
+                throw new InvalidOperationException("System provider should not be called synchronously in exception handlers.");
+            },
+            client);
+        dispatcher.RecordBlockPersisted(100, DateTimeOffset.UtcNow - TimeSpan.FromSeconds(5), headerHeight: 120);
+
+        var errorEvent = NodeDiagnosticsEvent.FromException("UnobservedTaskException", new InvalidOperationException("queued"), false, settings, null);
+        var fatalEvent = NodeDiagnosticsEvent.FromException("UnhandledException", new InvalidOperationException("fatal"), true, settings, null);
+
+        Assert.IsTrue(dispatcher.TryEnqueue(errorEvent));
+        Assert.IsTrue(dispatcher.SendNow(fatalEvent));
+        Assert.AreEqual(0, providerCalls);
+
+        using var document = JsonDocument.Parse(handler.Bodies.Single());
+        var item = document.RootElement.GetProperty("events")[0];
+        Assert.AreEqual(100u, item.GetProperty("blockHeight").GetUInt32());
+        Assert.AreEqual(120u, item.GetProperty("headerHeight").GetUInt32());
+        Assert.IsGreaterThanOrEqualTo(5, item.GetProperty("secondsSinceLastBlockAdvance").GetInt32());
+    }
+
     private sealed class TestHttpMessageHandler : HttpMessageHandler
     {
+        private readonly Lock _lock = new();
+        private readonly List<(HttpRequestMessage Request, string Body)> _captured = new();
+
         public List<HttpRequestMessage> Requests { get; } = new();
         public List<string> Bodies { get; } = new();
         public Queue<HttpStatusCode> StatusCodes { get; } = new();
         public TimeSpan Delay { get; init; }
 
+        public (HttpRequestMessage Request, string Body) GetCaptured(string uri)
+        {
+            lock (_lock)
+                return _captured.Single(p => p.Request.RequestUri!.ToString() == uri);
+        }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Requests.Add(request);
+            lock (_lock)
+                Requests.Add(request);
+
             if (Delay > TimeSpan.Zero)
                 await Task.Delay(Delay, cancellationToken);
-            Bodies.Add(request.Content is null
+
+            var body = request.Content is null
                 ? ""
-                : await request.Content.ReadAsStringAsync(cancellationToken));
-            var statusCode = StatusCodes.Count == 0
-                ? HttpStatusCode.Accepted
-                : StatusCodes.Dequeue();
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+
+            HttpStatusCode statusCode;
+            lock (_lock)
+            {
+                Bodies.Add(body);
+                _captured.Add((request, body));
+                statusCode = StatusCodes.Count == 0
+                    ? HttpStatusCode.Accepted
+                    : StatusCodes.Dequeue();
+            }
+
             return new HttpResponseMessage(statusCode);
         }
     }
 
     private sealed class PerEndpointHttpMessageHandler(Func<HttpRequestMessage, HttpStatusCode> statusSelector) : HttpMessageHandler
     {
+        private readonly Lock _lock = new();
         private readonly List<string> _paths = [];
 
         public Func<HttpRequestMessage, HttpStatusCode> StatusSelector { get; set; } = statusSelector;
 
-        public int CountFor(string path) => _paths.Count(p => p == path);
+        public int CountFor(string path)
+        {
+            lock (_lock)
+                return _paths.Count(p => p == path);
+        }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            _paths.Add(request.RequestUri!.AbsolutePath);
+            lock (_lock)
+                _paths.Add(request.RequestUri!.AbsolutePath);
             return Task.FromResult(new HttpResponseMessage(StatusSelector(request)));
+        }
+    }
+
+    private sealed class AsyncPerEndpointHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    {
+        private readonly Lock _lock = new();
+        private readonly List<(string Path, string Body)> _requests = [];
+
+        public int CountFor(string path)
+        {
+            lock (_lock)
+                return _requests.Count(p => p.Path == path);
+        }
+
+        public string[] BodiesFor(string path)
+        {
+            lock (_lock)
+                return _requests.Where(p => p.Path == path).Select(p => p.Body).ToArray();
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content is null
+                ? ""
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+            var response = await responder(request, cancellationToken);
+            lock (_lock)
+                _requests.Add((request.RequestUri!.AbsolutePath, body));
+            return response;
         }
     }
 }
