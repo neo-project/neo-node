@@ -154,6 +154,23 @@ public class UT_CommandServiceBase
     }
 
     [TestMethod]
+    [DataRow("\"hello world\"", "hello world")]
+    [DataRow("'hello world'", "hello world")]
+    [DataRow(@"`C:\my wallets\wallet.json`", @"C:\my wallets\wallet.json")]
+    [DataRow("\"\"", "")]
+    [DataRow("hello world", "hello world")]
+    public void TestParseSequentialTrailingString(string input, string expected)
+    {
+        var service = new TestConsoleService();
+        var method = typeof(TestConsoleService).GetMethod("TestEnumThenString");
+
+        var result = service.ParseSequentialArguments(method, $"testenumrest Value2 {input}".Tokenize()[1..].Trim());
+        Assert.HasCount(2, result);
+        Assert.AreEqual(TestConsoleService.TestEnum.Value2, result[0]);
+        Assert.AreEqual(expected, result[1]);
+    }
+
+    [TestMethod]
     [DataRow("true", true)]
     [DataRow("1", true)]
     [DataRow("yes", true)]

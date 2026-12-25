@@ -55,7 +55,9 @@ public abstract class ConsoleServiceBase
         var arguments = new List<object?>();
         foreach (var parameter in parameters)
         {
-            if (TryProcessValue(parameter.ParameterType, args, parameter == parameters.Last(), out var value))
+            var consumeAll = parameter == parameters.Last() &&
+                (parameter.ParameterType != typeof(string) || args.Count(u => !u.IsWhiteSpace) != 1);
+            if (TryProcessValue(parameter.ParameterType, args, consumeAll, out var value))
             {
                 arguments.Add(value);
             }
