@@ -95,9 +95,9 @@ public partial class RecoveryMessage : ConsensusMessage
         return context.CreatePayload(PrepareRequestMessage, compact.InvocationScript);
     }
 
-    internal ExtensiblePayload[] GetPrepareResponsePayloads(ConsensusContext context)
+    internal ExtensiblePayload[] GetPrepareResponsePayloads(ConsensusContext context, UInt256 preparationHash = null)
     {
-        UInt256 preparationHash = PreparationHash ?? context.PreparationPayloads[context.Block.PrimaryIndex]?.Hash;
+        preparationHash ??= PreparationHash ?? GetPrepareRequestPayload(context)?.Hash ?? context.PreparationPayloads[context.Block.PrimaryIndex]?.Hash;
         if (preparationHash is null) return Array.Empty<ExtensiblePayload>();
         return PreparationMessages.Values.Where(p => p.ValidatorIndex != context.Block.PrimaryIndex).Select(p => context.CreatePayload(new PrepareResponse
         {
