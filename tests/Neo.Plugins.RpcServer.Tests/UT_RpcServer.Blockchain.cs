@@ -16,6 +16,8 @@ using Neo.Extensions;
 using Neo.Json;
 using Neo.Ledger;
 using Neo.Network.P2P.Payloads;
+using Neo.Persistence;
+using Neo.Persistence.Providers;
 using Neo.Plugins.RpcServer.Model;
 using Neo.SmartContract;
 using Neo.SmartContract.Native;
@@ -204,6 +206,53 @@ public partial class UT_RpcServer
 
         var ex = Assert.ThrowsExactly<RpcException>(() => _rpcServer.GetBlockHeader(null, true));
         Assert.AreEqual(RpcError.InvalidParams.Code, ex.HResult);
+    }
+
+    private sealed class HeaderReadStore : MemoryStore, IStore
+    {
+        private readonly byte[] _currentBlockKey = NativeContract.Ledger.CreateStorageKey(12).ToArray();
+        public Action PendingCommit { get; set; }
+
+        // Advance the tip once, after the reader captures its snapshot or reads the live tip.
+        public HeaderReadStore() => OnNewSnapshot += (_, _) => CommitOnce();
+
+        private void CommitOnce()
+        {
+            var commit = PendingCommit;
+            PendingCommit = null;
+            commit?.Invoke();
+        }
+
+        bool IReadOnlyStore<byte[], byte[]>.TryGet(byte[] key, out byte[] value)
+        {
+            var found = base.TryGet(key, out value);
+            if (key.AsSpan().SequenceEqual(_currentBlockKey)) CommitOnce();
+            return found;
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void TestGetBlockHeaderDuringCommit(bool byIndex)
+    {
+        var store = new HeaderReadStore();
+        using var system = new NeoSystem(TestProtocolSettings.SoleNode, new TestMemoryStoreProvider(store));
+        using var server = new RpcServer(system, _rpcServerSettings);
+        var genesis = system.GenesisBlock;
+        var id = byIndex ? new BlockHashOrIndex(genesis.Index) : new BlockHashOrIndex(genesis.Hash);
+        using var writer = system.GetSnapshotCache();
+        var next = new Block { Header = TestUtils.MakeHeader(writer, genesis.Hash), Transactions = [] };
+        TestUtils.BlocksAdd(writer, next.Hash, next);
+        store.PendingCommit = writer.Commit;
+
+        var result = server.GetBlockHeader(id, true);
+        Assert.AreEqual(1, result["confirmations"].AsNumber());
+        Assert.IsNull(result["nextblockhash"]);
+
+        result = server.GetBlockHeader(id, true);
+        Assert.AreEqual(2, result["confirmations"].AsNumber());
+        Assert.AreEqual(next.Hash.ToString(), result["nextblockhash"].AsString());
     }
 
     [TestMethod]
