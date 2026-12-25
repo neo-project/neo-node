@@ -213,7 +213,7 @@ partial class RpcServer
     {
         blockHashOrIndex.NotNull_Or(RpcError.InvalidParams.WithData($"Invalid 'blockHashOrIndex'"));
 
-        var snapshot = system.StoreView;
+        using var snapshot = system.GetSnapshotCache();
         Header header;
         if (blockHashOrIndex.IsIndex)
         {
