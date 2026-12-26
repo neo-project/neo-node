@@ -67,7 +67,7 @@ jobs:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Cache NuGet packages
       if: steps.changes.outputs.docs_only != 'true'
-      uses: actions/cache@v5
+      uses: actions/cache@v6.1.0
       with:
         path: |
           ~/.nuget/packages
@@ -134,7 +134,7 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - name: Codecov
       if: runner.os == 'Windows' && github.event_name == 'push' && steps.changes.outputs.docs_only != 'true'
-      uses: codecov/codecov-action@v6
+      uses: codecov/codecov-action@v7.2.0
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: ${{ github.workspace }}/TestResults/coverage/coverage.cobertura.xml
@@ -185,7 +185,7 @@ jobs:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Cache NuGet packages
       if: steps.changes.outputs.docs_only != 'true'
-      uses: actions/cache@v5
+      uses: actions/cache@v6.1.0
       with:
         path: ~/.nuget/packages
         key: ${{ runner.os }}-nuget-${{ hashFiles('**/Directory.Build.props', '**/Directory.Packages.props', '**/*.csproj') }}
@@ -273,7 +273,7 @@ jobs:
         dotnet-version: ${{ env.DOTNET_VERSION }}
     - name: Cache NuGet packages
       if: steps.changes.outputs.docs_only != 'true'
-      uses: actions/cache@v5
+      uses: actions/cache@v6.1.0
       with:
         path: ~/.nuget/packages
         key: ${{ runner.os }}-nuget-${{ hashFiles('**/Directory.Build.props', '**/Directory.Packages.props', '**/*.csproj') }}
