@@ -7,8 +7,14 @@ on:
   merge_group:
     types: [checks_requested]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   DOTNET_VERSION: 10.0.x
+  DOTNET_COVERAGE_VERSION: 18.12.0
+  NuGetAudit: 'false'
 
 # PR and merge-queue jobs must not receive write or OIDC permissions.
 permissions:
@@ -26,35 +32,112 @@ jobs:
       uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
+        fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+    - name: Detect docs-only changes
+      id: changes
+      shell: bash
+      run: |
+        set -euo pipefail
+        docs_only=false
+        if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
+          mapfile -t changed_files < <(git -c core.quotepath=false diff --no-renames --name-only HEAD^1..HEAD)
+          if [[ ${#changed_files[@]} -gt 0 ]]; then
+            docs_only=true
+            for f in "${changed_files[@]}"; do
+              f="${f%$'\r'}"
+              case "$f" in
+                *.[mM][dD]|docs/*|LICENSE|.gitignore|.gitattributes|CODEOWNERS|.github/CODEOWNERS)
+                  ;;
+                *)
+                  docs_only=false
+                  break
+                  ;;
+              esac
+            done
+          fi
+        fi
+        echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+        if [[ "$docs_only" == "true" ]]; then
+          echo "Docs-only PR detected; skipping build and tests."
+        fi
     - name: Setup .NET Core
+      if: steps.changes.outputs.docs_only != 'true'
       uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
+    - name: Cache NuGet packages
+      if: steps.changes.outputs.docs_only != 'true'
+      uses: actions/cache@v6.1.0
+      with:
+        path: |
+          ~/.nuget/packages
+          ~/.dotnet/ci-tools
+        key: ${{ runner.os }}-${{ runner.os == 'Linux' && 'cli-' || format('cov-{0}-', env.DOTNET_COVERAGE_VERSION) }}nuget-${{ hashFiles('**/Directory.Build.props', '**/Directory.Packages.props', '**/*.csproj') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.os == 'Linux' && 'cli-' || format('cov-{0}-', env.DOTNET_COVERAGE_VERSION) }}nuget-
+          ${{ runner.os }}-nuget-
     - name: Check format
-      if: runner.os == 'Linux'
-      run: dotnet format --no-restore --verify-no-changes --verbosity diagnostic
+      if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
+      run: |
+        set -euo pipefail
+        if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
+          mapfile -t all_changed < <(git -c core.quotepath=false diff --no-renames --name-only HEAD^1..HEAD)
+          full_check=false
+          cs_files=()
+          for f in "${all_changed[@]}"; do
+            case "$f" in
+              .editorconfig|*/.editorconfig|Directory.Build.*|*/Directory.Build.*|Directory.Packages.props|*/Directory.Packages.props|global.json|*.csproj|*.sln|*.slnx)
+                full_check=true
+                break
+                ;;
+              *.cs)
+                if [[ -f "$f" ]]; then
+                  cs_files+=("$f")
+                fi
+                ;;
+            esac
+          done
+          if [[ "$full_check" == "true" ]]; then
+            dotnet format neo-node.sln --no-restore --verify-no-changes --verbosity minimal
+          elif [[ ${#cs_files[@]} -gt 0 ]]; then
+            dotnet format neo-node.sln --no-restore --verify-no-changes --verbosity minimal --include "${cs_files[@]}"
+          else
+            echo "No C# or format configuration files changed; skipping dotnet format."
+          fi
+        else
+          dotnet format neo-node.sln --no-restore --verify-no-changes --verbosity minimal
+        fi
     - name: Build CLI
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
       run: |
         dotnet publish -o ./out -c Release src/Neo.CLI
         find ./out -name 'config.json' | xargs perl -pi -e 's|LevelDBStore|MemoryStore|g'
     - name: Install dependencies
-      if: runner.os == 'Linux'
-      run: sudo apt-get install libleveldb-dev expect
+      if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
+      run: sudo apt-get install -y --no-install-recommends libleveldb-dev expect
     - name: Run tests with expect
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && steps.changes.outputs.docs_only != 'true'
       run: expect ./.github/workflows/test-neo-cli.expect
     - name: Run Unit Tests
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && steps.changes.outputs.docs_only != 'true'
       run: |
-        forfiles /p tests /m *.csproj /s /c "cmd /c dotnet add @PATH package coverlet.msbuild"
-        dotnet test /p:CollectCoverage=true /p:CoverletOutput='${{ github.workspace }}/TestResults/coverage/' /p:MergeWith='${{ github.workspace }}/TestResults/coverage/coverage.json' /p:CoverletOutputFormat=lcov%2cjson -m:1
+        $toolDir = Join-Path $HOME ".dotnet/ci-tools/dotnet-coverage-$env:DOTNET_COVERAGE_VERSION"
+        $coverageExe = Join-Path $toolDir 'dotnet-coverage.exe'
+        if (-not (Test-Path $coverageExe)) {
+          dotnet tool install dotnet-coverage --version $env:DOTNET_COVERAGE_VERSION --tool-path $toolDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        dotnet build
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        New-Item -ItemType Directory -Force -Path '${{ github.workspace }}/TestResults/coverage' | Out-Null
+        & $coverageExe collect --output-format cobertura --output '${{ github.workspace }}/TestResults/coverage/coverage.cobertura.xml' --settings .github/workflows/coverage-settings.xml "dotnet test --no-build"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - name: Codecov
-      if: runner.os == 'Windows' && github.event_name == 'push'
-      uses: codecov/codecov-action@v6
+      if: runner.os == 'Windows' && github.event_name == 'push' && steps.changes.outputs.docs_only != 'true'
+      uses: codecov/codecov-action@v7.2.0
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
-        files: ${{ github.workspace }}/TestResults/coverage/coverage.info
+        files: ${{ github.workspace }}/TestResults/coverage/coverage.cobertura.xml
         fail_ci_if_error: false
 
   Test-with-plugins:
@@ -67,15 +150,54 @@ jobs:
       uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
+        fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+    - name: Detect docs-only changes
+      id: changes
+      shell: bash
+      run: |
+        set -euo pipefail
+        docs_only=false
+        if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
+          mapfile -t changed_files < <(git -c core.quotepath=false diff --no-renames --name-only HEAD^1..HEAD)
+          if [[ ${#changed_files[@]} -gt 0 ]]; then
+            docs_only=true
+            for f in "${changed_files[@]}"; do
+              f="${f%$'\r'}"
+              case "$f" in
+                *.[mM][dD]|docs/*|LICENSE|.gitignore|.gitattributes|CODEOWNERS|.github/CODEOWNERS)
+                  ;;
+                *)
+                  docs_only=false
+                  break
+                  ;;
+              esac
+            done
+          fi
+        fi
+        echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+        if [[ "$docs_only" == "true" ]]; then
+          echo "Docs-only PR detected; skipping build and tests."
+        fi
     - name: Setup .NET Core
+      if: steps.changes.outputs.docs_only != 'true'
       uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
+    - name: Cache NuGet packages
+      if: steps.changes.outputs.docs_only != 'true'
+      uses: actions/cache@v6.1.0
+      with:
+        path: ~/.nuget/packages
+        key: ${{ runner.os }}-nuget-${{ hashFiles('**/Directory.Build.props', '**/Directory.Packages.props', '**/*.csproj') }}
+        restore-keys: |
+          ${{ runner.os }}-nuget-
     - name: Build CLI
+      if: steps.changes.outputs.docs_only != 'true'
       run: |
         dotnet build -c Release
-        dotnet publish -o ./out -c Release src/Neo.CLI
+        dotnet publish -o ./out -c Release --no-build src/Neo.CLI
     - name: Create Plugins folder and copy plugin DLLs
+      if: steps.changes.outputs.docs_only != 'true'
       run: |
         mkdir -p ./out/Plugins
         for plugin_dir in plugins/*/; do
@@ -90,8 +212,10 @@ jobs:
         rm -f ./out/Plugins/TokensTracker/RpcServer.dll
         rm -f ./out/Plugins/StateService/RpcServer.dll
     - name: Install dependencies
-      run: sudo apt-get install -y libleveldb-dev expect
+      if: steps.changes.outputs.docs_only != 'true'
+      run: sudo apt-get install -y --no-install-recommends libleveldb-dev expect
     - name: Run tests with expect
+      if: steps.changes.outputs.docs_only != 'true'
       run: |
         # Count loadable plugins only (exclude MPTTrie dependency and RpcClient library).
         expected_count=0
@@ -114,18 +238,57 @@ jobs:
       uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
+        fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+    - name: Detect docs-only changes
+      id: changes
+      shell: bash
+      run: |
+        set -euo pipefail
+        docs_only=false
+        if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
+          mapfile -t changed_files < <(git -c core.quotepath=false diff --no-renames --name-only HEAD^1..HEAD)
+          if [[ ${#changed_files[@]} -gt 0 ]]; then
+            docs_only=true
+            for f in "${changed_files[@]}"; do
+              f="${f%$'\r'}"
+              case "$f" in
+                *.[mM][dD]|docs/*|LICENSE|.gitignore|.gitattributes|CODEOWNERS|.github/CODEOWNERS)
+                  ;;
+                *)
+                  docs_only=false
+                  break
+                  ;;
+              esac
+            done
+          fi
+        fi
+        echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+        if [[ "$docs_only" == "true" ]]; then
+          echo "Docs-only PR detected; skipping package packing."
+        fi
     - name: Setup .NET Core
+      if: steps.changes.outputs.docs_only != 'true'
       uses: actions/setup-dotnet@v6.1.0
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
+    - name: Cache NuGet packages
+      if: steps.changes.outputs.docs_only != 'true'
+      uses: actions/cache@v6.1.0
+      with:
+        path: ~/.nuget/packages
+        key: ${{ runner.os }}-nuget-${{ hashFiles('**/Directory.Build.props', '**/Directory.Packages.props', '**/*.csproj') }}
+        restore-keys: |
+          ${{ runner.os }}-nuget-
     - name: Pack without publishing
+      if: steps.changes.outputs.docs_only != 'true'
       run: |
         set -euo pipefail
-        dotnet pack -o out -c Release
+        dotnet build -c Release
+        dotnet pack -o out -c Release --no-build
         # src/* stays unpackable (CLI/GUI). ConsoleService is the library package and must be packed on its own.
-        dotnet pack src/Neo.ConsoleService/Neo.ConsoleService.csproj -c Release -o out -p:IsPackable=true
+        dotnet pack src/Neo.ConsoleService/Neo.ConsoleService.csproj -c Release -o out --no-build -p:IsPackable=true
         for csproj in plugins/*/*.csproj; do
-          dotnet pack "$csproj" -c Release -o out
+          dotnet pack "$csproj" -c Release -o out --no-build
         done
         ls out/*.nupkg
         echo "Packed packages are ready; skip nuget.org push."
