@@ -30,6 +30,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     private Task? _eventWorker;
     private Task? _heartbeatWorker;
     private Task? _consensusStallWorker;
+    private int _disposed;
     private long _droppedEvents;
     private readonly Lock _dropWarningLock = new();
     private DateTimeOffset _lastDropWarning = DateTimeOffset.MinValue;
@@ -207,12 +208,13 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromMilliseconds(_settings.RequestTimeoutMilliseconds));
                 using var request = new HttpRequestMessage(new HttpMethod(sink.Method), sink.Endpoint);
+                request.Headers.Remove("User-Agent");
                 request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
                 if (payload is not null && sink.Method != "GET")
                     request.Content = JsonContent.Create(payload, options: SerializerOptions);
 
                 foreach (var header in sink.Headers)
-                    request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                    SetHeader(request, header.Key, header.Value);
                 AddToken(request, sink);
 
                 using var response = await _httpClient.SendAsync(request, timeout.Token).ConfigureAwait(false);
@@ -255,13 +257,25 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
         return false;
     }
 
+    private static void SetHeader(HttpRequestMessage request, string name, string value)
+    {
+        if (request.Headers.TryGetValues(name, out _))
+            request.Headers.Remove(name);
+        if (!request.Headers.TryAddWithoutValidation(name, value) && request.Content is not null)
+        {
+            if (request.Content.Headers.TryGetValues(name, out _))
+                request.Content.Headers.Remove(name);
+            request.Content.Headers.TryAddWithoutValidation(name, value);
+        }
+    }
+
     private static void AddToken(HttpRequestMessage request, NodeDiagnosticsSinkSettings sink)
     {
         if (string.IsNullOrEmpty(sink.Token)) return;
         var value = string.IsNullOrWhiteSpace(sink.TokenScheme)
             ? sink.Token
             : $"{sink.TokenScheme} {sink.Token}";
-        request.Headers.TryAddWithoutValidation(sink.TokenHeader, value);
+        SetHeader(request, sink.TokenHeader, value);
     }
 
     private static object CreateProviderPayload(NodeDiagnosticsProvider provider, NodeDiagnosticsEvent nodeEvent) =>
@@ -510,6 +524,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _channel.Writer.TryComplete();
         _shutdown.Cancel();
         WaitForWorkers();

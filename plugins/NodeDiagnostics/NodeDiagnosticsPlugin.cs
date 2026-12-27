@@ -20,6 +20,7 @@ namespace Neo.Plugins.NodeDiagnostics;
 /// </summary>
 public sealed class NodeDiagnosticsPlugin : Plugin
 {
+    private readonly Lock _lifecycleLock = new();
     private NodeDiagnosticsSettings _settings = NodeDiagnosticsSettings.Default;
     private NodeDiagnosticsDispatcher? _dispatcher;
     private NeoSystem? _system;
@@ -34,37 +35,64 @@ public sealed class NodeDiagnosticsPlugin : Plugin
 
     protected override void Configure()
     {
-        NodeDiagnosticsSettings.Load(GetConfiguration());
-        _settings = NodeDiagnosticsSettings.Default;
+        NodeDiagnosticsDispatcher? oldDispatcher = null;
+        lock (_lifecycleLock)
+        {
+            NodeDiagnosticsSettings.Load(GetConfiguration());
+            _settings = NodeDiagnosticsSettings.Default;
+            if (_system is null) return;
+
+            Unsubscribe();
+            oldDispatcher = _dispatcher;
+            _dispatcher = null;
+            if (_settings.Enabled)
+            {
+                _dispatcher = new NodeDiagnosticsDispatcher(_settings, () => _system);
+                _dispatcher.Start();
+                Subscribe();
+            }
+        }
+        oldDispatcher?.Dispose();
     }
 
     protected override void OnSystemLoaded(NeoSystem system)
     {
-        _system = system;
-
-        if (!_settings.Enabled)
+        NodeDiagnosticsDispatcher? oldDispatcher = null;
+        lock (_lifecycleLock)
         {
-            Logs.RuntimeLogger.Information("NodeDiagnostics plugin is disabled");
-            return;
-        }
+            _system = system;
+            Unsubscribe();
+            oldDispatcher = _dispatcher;
+            _dispatcher = null;
 
-        _dispatcher = new NodeDiagnosticsDispatcher(_settings, () => _system);
-        _dispatcher.Start();
-        Subscribe();
-        if (_settings.HasEventSinks)
-        {
-            if (_settings.SendStartupDiagnosticEvent)
-                _dispatcher.TryEnqueue(NodeDiagnosticsEvent.StartupDiagnostic(_settings, _system));
+            if (!_settings.Enabled)
+            {
+                Logs.RuntimeLogger.Information("NodeDiagnostics plugin is disabled");
+            }
+            else
+            {
+                _dispatcher = new NodeDiagnosticsDispatcher(_settings, () => _system);
+                _dispatcher.Start();
+                Subscribe();
+                if (_settings.HasEventSinks && _settings.SendStartupDiagnosticEvent)
+                    _dispatcher.TryEnqueue(NodeDiagnosticsEvent.StartupDiagnostic(_settings, _system));
+                Logs.RuntimeLogger.Information("NodeDiagnostics plugin started");
+            }
         }
-        Logs.RuntimeLogger.Information("NodeDiagnostics plugin started");
+        oldDispatcher?.Dispose();
     }
 
     public override void Dispose()
     {
-        Unsubscribe();
-        _dispatcher?.Dispose();
-        _dispatcher = null;
-        _system = null;
+        NodeDiagnosticsDispatcher? oldDispatcher;
+        lock (_lifecycleLock)
+        {
+            Unsubscribe();
+            oldDispatcher = _dispatcher;
+            _dispatcher = null;
+            _system = null;
+        }
+        oldDispatcher?.Dispose();
         base.Dispose();
     }
 
@@ -130,6 +158,12 @@ public sealed class NodeDiagnosticsPlugin : Plugin
             e.SetObserved();
     }
 
-    private void Blockchain_Committed_Handler(NeoSystem system, Block block) =>
+    internal void OnBlockCommitted(NeoSystem system, Block block)
+    {
+        if (!ReferenceEquals(system, _system)) return;
         _dispatcher?.RecordBlockPersisted(block.Index, system.HeaderCache.Last?.Index ?? block.Index);
+    }
+
+    private void Blockchain_Committed_Handler(NeoSystem system, Block block) =>
+        OnBlockCommitted(system, block);
 }

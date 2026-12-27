@@ -64,6 +64,48 @@ public class UT_NodeDiagnosticsDispatcher
     }
 
     [TestMethod]
+    public void Dispose_IsIdempotent()
+    {
+        var settings = NodeDiagnosticsSettings.Create();
+        var dispatcher = new NodeDiagnosticsDispatcher(settings, new HttpClient(new TestHttpMessageHandler()), disposeClient: true);
+        dispatcher.Dispose();
+        dispatcher.Dispose();
+    }
+
+    [TestMethod]
+    public async Task SendEventsAsync_OverridesDuplicateHeadersAndContentType()
+    {
+        var handler = new TestHttpMessageHandler();
+        using var client = new HttpClient(handler);
+        var settings = NodeDiagnosticsSettings.Create(
+            sinks:
+            [
+                new NodeDiagnosticsSinkSettings(
+                    "override-headers",
+                    NodeDiagnosticsSinkKind.ErrorCollector,
+                    NodeDiagnosticsProvider.CustomWebhook,
+                    new Uri("https://collector.example/v1/override"),
+                    token: "new-token",
+                    headers: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["User-Agent"] = "custom-agent/1.0",
+                        ["Authorization"] = "Bearer stale-token",
+                        ["Content-Type"] = "application/cloudevents+json"
+                    })
+            ]);
+        using var dispatcher = new NodeDiagnosticsDispatcher(settings, client);
+        var nodeEvent = NodeDiagnosticsEvent.FromException("UnhandledException", new InvalidOperationException("boom"), false, settings, null);
+
+        var sent = await dispatcher.SendEventsAsync([nodeEvent], CancellationToken.None);
+
+        Assert.IsTrue(sent);
+        var captured = handler.GetCaptured("https://collector.example/v1/override");
+        Assert.AreEqual("custom-agent/1.0", captured.Request.Headers.GetValues("User-Agent").Single());
+        Assert.AreEqual("Bearer new-token", captured.Request.Headers.GetValues("Authorization").Single());
+        Assert.AreEqual("application/cloudevents+json", captured.Request.Content!.Headers.ContentType!.MediaType);
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task SendEventsAsync_UsesProviderPayloadForSentry(bool includeStackTrace)
