@@ -179,6 +179,18 @@ internal partial class ConsensusService : UntypedActor
                 CheckPreparations();
                 return;
             }
+            if (context.IsPrimary && context.RequestSentOrReceived)
+            {
+                // Continue with the saved proposal. Initializing the view again would discard it and can lead to
+                // a second, different proposal in the same view.
+                ChangeTimer(GetViewTimeout(context.ViewNumber));
+                // The node may have stopped before the proposal reached anyone, so send the same payload again.
+                localNode.Tell(new LocalNode.SendDirectly(context.PreparationPayloads[context.MyIndex]));
+                RequestRecovery();
+                // A single validator needs no responses and can commit now.
+                CheckPreparations();
+                return;
+            }
         }
         InitializeConsensus(context.ViewNumber);
         // Issue a recovery request on start-up in order to possibly catch up with other nodes
@@ -225,7 +237,11 @@ internal partial class ConsensusService : UntypedActor
             context.Block.Index, context.ViewNumber);
         var request = context.MakePrepareRequest();
         if (request is not null)
+        {
+            // Save the proposal before sending it, so that it is still known after a restart.
+            context.Save();
             localNode.Tell(new LocalNode.SendDirectly(request));
+        }
 
         if (request is not null && context.Validators.Length == 1)
             CheckPreparations();

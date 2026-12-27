@@ -1066,6 +1066,105 @@ public class UT_ConsensusService : TestKit
         Assert.AreEqual(1, context.PreparationPayloads.Count(p => p != null));
     }
 
+    [TestMethod]
+    [DataRow(7)]
+    [DataRow(1)]
+    public void Primary_KeepsProposalAfterRestart(int validatorsCount)
+    {
+        var protocol = ProtocolSettings.Default with
+        {
+            Network = MockProtocolSettings.Default.Network,
+            StandbyCommittee = MockProtocolSettings.Default.StandbyCommittee,
+            ValidatorsCount = validatorsCount
+        };
+        var storeProvider = new MockMemoryStoreProvider(new MemoryStore());
+        using var system = new NeoSystem(protocol, storeProvider);
+        var tx = CreateValidatorsTransaction(protocol);
+        system.Blockchain.Ask<Blockchain.FillCompleted>(new Blockchain.FillMemoryPool([tx]), CancellationToken.None).GetAwaiter().GetResult();
+        Assert.AreEqual(1, system.MemPool.Count);
+        var primaryKey = NativeContract.NEO.GetNextBlockValidators(system.StoreView, validatorsCount)[1 % validatorsCount];
+
+        // The primary sends its PrepareRequest and stops before its Commit.
+        var service = StartValidator(system, new ValidatorSigner(primaryKey, signsBlocks: false));
+        var proposal = localNode.FishForMessage<LocalNode.SendDirectly>(
+            p => ConsensusMessage.DeserializeFrom(((ExtensiblePayload)p.Inventory).Data) is PrepareRequest,
+            cancellationToken: CancellationToken.None).Inventory;
+        Watch(service);
+        Sys.Stop(service);
+        ExpectTerminated(service, cancellationToken: CancellationToken.None);
+
+        // It starts again on the same store with an empty memory pool.
+        using var restartedSystem = new NeoSystem(protocol, storeProvider);
+        Assert.AreEqual(0, restartedSystem.MemPool.Count);
+        service = StartValidator(restartedSystem, new ValidatorSigner(primaryKey, signsBlocks: true));
+        var context = GetConsensusContext(service.UnderlyingActor);
+        Assert.IsTrue(context.IsPrimary);
+        Assert.IsTrue(context.RequestSentOrReceived);
+        Assert.AreEqual(proposal.Hash, context.PreparationPayloads[context.MyIndex].Hash);
+        CollectionAssert.AreEqual(new[] { tx.Hash }, context.TransactionHashes);
+        Assert.IsTrue(context.Transactions.ContainsKey(tx.Hash));
+        var resent = localNode.FishForMessage<LocalNode.SendDirectly>(
+            p => ConsensusMessage.DeserializeFrom(((ExtensiblePayload)p.Inventory).Data) is PrepareRequest,
+            cancellationToken: CancellationToken.None).Inventory;
+        Assert.AreEqual(proposal.Hash, resent.Hash);
+
+        // The responses to the original proposal are enough for its Commit.
+        for (int i = 1; i < context.M; i++)
+        {
+            Assert.IsFalse(context.CommitSent);
+            var response = WithWitness(context.CreatePayload(new PrepareResponse
+            {
+                BlockIndex = context.Block.Index,
+                ValidatorIndex = (byte)((context.MyIndex + i) % validatorsCount),
+                ViewNumber = context.ViewNumber,
+                PreparationHash = proposal.Hash
+            }));
+            TellAndWait(service, new Blockchain.RelayResult(response, VerifyResult.Succeed));
+        }
+        Assert.IsTrue(context.CommitSent);
+    }
+
+    private TestActorRef<ConsensusService> StartValidator(NeoSystem system, ISigner signer)
+    {
+        var service = ActorOfAsTestActorRef<ConsensusService>(ConsensusService.Props(system, CreateCompatibleSettings(), signer));
+        typeof(ConsensusService).GetField("localNode", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(service.UnderlyingActor, localNode.Ref);
+        TellAndWait(service, new ConsensusService.Start());
+        return service;
+    }
+
+    /// <summary>Returns once the actor has processed the message.</summary>
+    private static void TellAndWait(IActorRef actor, object message)
+    {
+        actor.Tell(message);
+        actor.Ask<ActorIdentity>(new Identify(null), CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    /// <summary>A transaction paid by the validators, which own the initial GAS. The signatures are placeholders.</summary>
+    private static Transaction CreateValidatorsTransaction(ProtocolSettings protocol)
+    {
+        var validators = protocol.StandbyValidators;
+        int m = validators.Count - (validators.Count - 1) / 3;
+        using ScriptBuilder invocation = new();
+        for (int i = 0; i < m; i++)
+            invocation.EmitPush(new byte[64]);
+        return new Transaction
+        {
+            NetworkFee = 1_00000000,
+            ValidUntilBlock = 100,
+            Signers = [new Signer { Account = Contract.GetBFTAddress(validators), Scopes = WitnessScope.None }],
+            Attributes = [],
+            Script = new byte[] { (byte)OpCode.RET },
+            Witnesses =
+            [
+                new Witness
+                {
+                    InvocationScript = invocation.ToArray(),
+                    VerificationScript = Contract.CreateMultiSigRedeemScript(m, validators)
+                }
+            ]
+        };
+    }
+
     private static ConsensusContext GetConsensusContext(ConsensusService actor)
     {
         return (ConsensusContext)typeof(ConsensusService)
@@ -1186,6 +1285,26 @@ public class UT_ConsensusService : TestKit
         public ReadOnlyMemory<byte> SignBlock(Block block, ECPoint publicKey, uint network)
         {
             return SignatureBytes;
+        }
+    }
+
+    /// <summary>Owns one validator key. Its payloads can be saved and loaded again.</summary>
+    private sealed class ValidatorSigner(ECPoint validator, bool signsBlocks) : ISigner
+    {
+        public bool ContainsSignable(ECPoint publicKey) => validator.Equals(publicKey);
+
+        public Witness SignExtensiblePayload(ExtensiblePayload payload, DataCache dataCache, uint network)
+        {
+            return new Witness
+            {
+                InvocationScript = new byte[] { (byte)OpCode.PUSH1 },
+                VerificationScript = Contract.CreateSignatureRedeemScript(validator)
+            };
+        }
+
+        public ReadOnlyMemory<byte> SignBlock(Block block, ECPoint publicKey, uint network)
+        {
+            return signsBlocks ? new byte[64] : throw new InvalidOperationException("Block signing is disabled");
         }
     }
 }
