@@ -257,6 +257,13 @@ public class UT_OracleService
     }
 
     [TestMethod]
+    public void FormatResponseForLog_PreservesNonDnsPayload()
+    {
+        var payload = new string('x', 2049);
+        Assert.AreEqual(payload, OracleService.FormatResponseForLog(OracleResponseCode.Success, payload, false));
+    }
+
+    [TestMethod]
     public void TestCreateOracleResponseTx()
     {
         var snapshotCache = TestBlockchain.GetTestSnapshotCache();

@@ -369,7 +369,7 @@ public sealed class OracleService : Plugin
                     }
                     else
                     {
-                        result = Filter(data ?? string.Empty, request.Filter);
+                        result = Filter(data, request.Filter);
                     }
                 }
                 catch (Exception ex)
@@ -656,17 +656,10 @@ public sealed class OracleService : Plugin
 
     internal static string FormatResponseForLog(OracleResponseCode code, string data, bool dnsStackOutput)
     {
-        if (code != OracleResponseCode.Success)
+        if (!dnsStackOutput || code != OracleResponseCode.Success)
             return data;
 
-        if (dnsStackOutput)
-            return string.IsNullOrEmpty(data) ? "<stackitem:empty>" : $"<stackitem:base64:{data.Length} chars>";
-
-        if (string.IsNullOrEmpty(data))
-            return data;
-
-        const int maxLen = 2048;
-        return data.Length <= maxLen ? data : data[..maxLen] + "...";
+        return string.IsNullOrEmpty(data) ? "<stackitem:empty>" : $"<stackitem:base64:{data.Length} chars>";
     }
 
     internal static bool TryDecodeDnsStackItemPayload(string payload, [NotNullWhen(true)] out byte[] result)
