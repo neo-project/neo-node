@@ -571,6 +571,9 @@ class OracleDnsProtocol : IOracleProtocol
 
             ushort type = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(offset, 2));
             ushort cls = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(offset + 2, 2));
+            if (cls != 1)
+                throw new FormatException("DNS answer class must be IN.");
+
             uint ttl = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(offset + 4, 4));
             ushort rdLength = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(offset + 8, 2));
             offset += 10;
@@ -598,7 +601,7 @@ class OracleDnsProtocol : IOracleProtocol
     // copying RDATA so equivalent answers serialize identically across resolvers.
     private static byte[] ReadRData(byte[] data, int offset, int length, ushort type)
     {
-        if (type is not (2 or 5 or 6 or 15 or 33))
+        if (type is not (2 or 5 or 6 or 12 or 15 or 33))
             return data.AsSpan(offset, length).ToArray();
 
         int end = offset + length;

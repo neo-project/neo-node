@@ -716,9 +716,18 @@ public class UT_OracleDnsProtocol
     }
 
     [TestMethod]
+    public async Task ProcessAsync_RejectsNonInternetAnswerClass()
+    {
+        var response = BuildDnsResponse("example.com", 1, 30, [1, 2, 3, 4], answerClass: 3);
+        var (code, _) = await QueryAsync("dns:example.com", response);
+        Assert.AreEqual(OracleResponseCode.Error, code);
+    }
+
+    [TestMethod]
     [DataRow(2)]  // NS
     [DataRow(5)]  // CNAME
     [DataRow(6)]  // SOA
+    [DataRow(12)] // PTR
     [DataRow(15)] // MX
     [DataRow(33)] // SRV
     public async Task ProcessAsync_CanonicalizesNamesInRdata(int recordType)
@@ -1579,7 +1588,7 @@ public class UT_OracleDnsProtocol
     /// <summary>
     /// Builds a DNS response message in wire format (RFC 1035).
     /// </summary>
-    private static byte[] BuildDnsResponse(string name, ushort type, uint ttl, byte[] rdata)
+    private static byte[] BuildDnsResponse(string name, ushort type, uint ttl, byte[] rdata, ushort answerClass = 1)
     {
         List<byte> response = new();
 
@@ -1602,8 +1611,8 @@ public class UT_OracleDnsProtocol
         EncodeDnsName(response, name);
         response.Add((byte)(type >> 8));
         response.Add((byte)(type & 0xFF));
-        response.Add(0x00);
-        response.Add(0x01); // CLASS IN
+        response.Add((byte)(answerClass >> 8));
+        response.Add((byte)(answerClass & 0xFF));
 
         // TTL (4 bytes)
         response.Add((byte)(ttl >> 24));
