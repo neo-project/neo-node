@@ -45,9 +45,9 @@ Any RFC 8484-compliant DoH server should work with this oracle protocol.
 dns:[//authority/]domain[?CLASS=class;TYPE=type]
 ```
 
-- `domain` is the DNS owner name (relative or absolute). Percent-encoding and escaped dots (`%5c.`) follow RFC 4501 rules.
+- `domain` is the DNS owner name. Use ASCII labels or Punycode for internationalized names. The path is percent-decoded once. Use `%5C.` for a literal dot inside a label.
 - `domain` must not include additional path segments; only the owner name belongs here.
-- `authority` is the optional DoH server to use for this query (RFC 4501). When specified, the oracle connects to `https://{authority}/dns-query`. If omitted, the configured `EndPoint` is used.
+- `authority` selects the DoH server at `https://{authority}/dns-query`. Include it in the request so all oracle nodes query the same resolver. If omitted, all operators must configure the same `EndPoint`. Different resolvers can return different answers and prevent consensus.
 - `CLASS` is optional and case-insensitive. Only `IN` (`1`) is supported; other classes are rejected.
 - `TYPE` is optional and case-insensitive. Use mnemonics (`TXT`, `TLSA`, `CERT`, `A`, `AAAA`, …) or numeric values. Defaults to `A` per RFC 4501.
 
@@ -71,7 +71,9 @@ Struct schema:
 
 Notes:
 
-- `Answers` normalizes record types and names, sorts records by name/type/data, and sets `Ttl` to `0` so all oracle nodes serialize the same payload.
+- The query and answer names are lowercase. `Answers` includes aliases returned alongside the requested records, sorts by name/type/data, and sets `Ttl` to `0`.
+- NS, CNAME, MX, SOA and SRV data is base64-encoded DNS wire data with all embedded names expanded and lowercased. Numeric fields retain their wire encoding.
+- TXT data uses quoted strings separated by spaces. For example, a record with two chunks is returned as `"first" "second"`.
 - CERT records are returned verbatim in `Answer[3]` (type, key tag, algorithm, base64 payload). Contracts can parse the certificate themselves if needed.
 - If the DoH server responds with NXDOMAIN, the oracle returns `OracleResponseCode.NotFound`.
 - Results exceeding `OracleResponse.MaxResultSize` yield `OracleResponseCode.ResponseTooLarge`.
@@ -82,7 +84,7 @@ Notes:
 ```csharp
 public static void RequestAppleDkim()
 {
-    const string url = "dns:1alhai._domainkey.icloud.com?TYPE=TXT";
+    const string url = "dns://cloudflare-dns.com/1alhai._domainkey.icloud.com?TYPE=TXT";
     Oracle.Request(url, "", nameof(OnOracleCallback), Runtime.CallingScriptHash, 5_00000000);
 }
 
@@ -95,8 +97,16 @@ public static void OnOracleCallback(string url, byte[] userData, int code, byte[
     var answers = (object[])envelope[2];
 
     // Answer = [Name, Type, Ttl, Data]
-    var first = (object[])answers[0];
-    Storage.Put(Storage.CurrentContext, "dkim", (string)first[3]);
+    foreach (object[] answer in answers)
+    {
+        if ((string)answer[1] != "TXT") continue;
+        // This DKIM example assumes the TXT chunks contain no embedded quotes.
+        string text = (string)answer[3];
+        if (text.Length < 2) continue;
+        string dkim = text.Substring(1, text.Length - 2).Replace("\" \"", "");
+        Storage.Put(Storage.CurrentContext, "dkim", dkim);
+        return;
+    }
 }
 ```
 
