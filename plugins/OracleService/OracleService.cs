@@ -30,7 +30,6 @@ using Neo.VM;
 using Neo.Wallets;
 using Serilog;
 using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
 using System.Text;
 
 namespace Neo.Plugins.OracleService;
@@ -331,22 +330,10 @@ public sealed class OracleService : Plugin
 
         uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
 
-        (OracleResponseCode code, string data) = await ProcessUrlAsync(req.Url, cancellation);
-
-        bool dnsStackOutput = Uri.TryCreate(req.Url, UriKind.Absolute, out Uri requestUri)
-            && requestUri.Scheme.Equals("dns", StringComparison.OrdinalIgnoreCase);
-        byte[] dnsStackBytes = null;
-        if (code == OracleResponseCode.Success && dnsStackOutput)
-        {
-            if (!TryDecodeDnsStackItemPayload(data, out dnsStackBytes))
-            {
-                code = OracleResponseCode.Error;
-                PluginLogger?.Warning("Invalid DNS stack item payload: {OriginalTxid}", req.OriginalTxid);
-            }
-        }
+        (OracleResponseCode code, byte[] data, string logData, IOracleProtocol protocol) = await ProcessUrlAsync(req.Url, cancellation);
 
         PluginLogger?.Information("Process oracle request end: {OriginalTxid} <{Url}>, responseCode:{ResponseCode}, response:{Response}",
-            req.OriginalTxid, req.Url, code, FormatResponseForLog(code, data, dnsStackOutput));
+            req.OriginalTxid, req.Url, code, logData);
 
         var oracleNodes = NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height);
         foreach (var (requestId, request) in NativeContract.Oracle.GetRequestsByUrl(snapshot, req.Url))
@@ -357,19 +344,11 @@ public sealed class OracleService : Plugin
             {
                 try
                 {
-                    if (dnsStackOutput)
+                    result = protocol.Filter(data, request.Filter);
+                    if (result.Length > OracleResponse.MaxResultSize)
                     {
-                        if (!string.IsNullOrEmpty(request.Filter))
-                            throw new InvalidOperationException("Filter is not supported for dns: requests.");
-                        if (dnsStackBytes is null)
-                            throw new InvalidOperationException("Missing DNS stack item payload.");
-                        if (dnsStackBytes.Length > OracleResponse.MaxResultSize)
-                            throw new InvalidOperationException("DNS stack item payload exceeds oracle maximum result size.");
-                        result = dnsStackBytes;
-                    }
-                    else
-                    {
-                        result = Filter(data, request.Filter);
+                        responseCode = OracleResponseCode.ResponseTooLarge;
+                        result = Array.Empty<byte>();
                     }
                 }
                 catch (Exception ex)
@@ -466,21 +445,21 @@ public sealed class OracleService : Plugin
         }
     }
 
-    private async Task<(OracleResponseCode, string)> ProcessUrlAsync(string url, CancellationToken cancellation)
+    private async Task<(OracleResponseCode Code, byte[] Data, string LogData, IOracleProtocol Protocol)> ProcessUrlAsync(string url, CancellationToken cancellation)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            return (OracleResponseCode.Error, $"Invalid url:<{url}>");
+            return (OracleResponseCode.Error, null, $"Invalid url:<{url}>", null);
         if (!protocols.TryGetValue(uri.Scheme, out IOracleProtocol protocol))
-            return (OracleResponseCode.ProtocolNotSupported, $"Invalid Protocol:<{url}>");
+            return (OracleResponseCode.ProtocolNotSupported, null, $"Invalid Protocol:<{url}>", null);
 
         using CancellationTokenSource ctsTimeout = new(OracleSettings.Default.MaxOracleTimeout);
         using CancellationTokenSource ctsLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, ctsTimeout.Token);
 
         try
         {
-            var result = await protocol.ProcessAsync(uri, ctsLinked.Token);
+            var (code, data, logData) = await protocol.ProcessBytesAsync(uri, ctsLinked.Token);
             cancellation.ThrowIfCancellationRequested();
-            return result;
+            return (code, data, logData, protocol);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -488,7 +467,7 @@ public sealed class OracleService : Plugin
         }
         catch (Exception ex)
         {
-            return (OracleResponseCode.Error, $"Request <{url}> Error:{ex.Message}");
+            return (OracleResponseCode.Error, null, $"Request <{url}> Error:{ex.Message}", null);
         }
     }
 
@@ -652,34 +631,6 @@ public sealed class OracleService : Plugin
         if (beforeObject is null && afterObjects.Count > 0)
             afterObjects[0] = JToken.Null;
         return afterObjects.ToByteArray(false);
-    }
-
-    internal static string FormatResponseForLog(OracleResponseCode code, string data, bool dnsStackOutput)
-    {
-        if (!dnsStackOutput || code != OracleResponseCode.Success)
-            return data;
-
-        return string.IsNullOrEmpty(data) ? "<stackitem:empty>" : $"<stackitem:base64:{data.Length} chars>";
-    }
-
-    internal static bool TryDecodeDnsStackItemPayload(string payload, [NotNullWhen(true)] out byte[] result)
-    {
-        if (payload is null)
-        {
-            result = null;
-            return false;
-        }
-
-        try
-        {
-            result = Convert.FromBase64String(payload);
-            return true;
-        }
-        catch (Exception)
-        {
-            result = null;
-            return false;
-        }
     }
 
     private bool CheckTxSign(DataCache snapshot, Transaction tx, ConcurrentDictionary<ECPoint, byte[]> OracleSigns)

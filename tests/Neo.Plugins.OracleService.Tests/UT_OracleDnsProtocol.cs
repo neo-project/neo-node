@@ -41,11 +41,10 @@ public class UT_OracleDnsProtocol
         LoadSettings();
     }
 
-    private static VmStruct DeserializeEnvelope(string? payload)
+    private static VmStruct DeserializeEnvelope(byte[]? payload)
     {
         Assert.IsNotNull(payload);
-        byte[] bytes = Convert.FromBase64String(payload!);
-        StackItem item = Neo.SmartContract.BinarySerializer.Deserialize(bytes, ExecutionEngineLimits.Default with
+        StackItem item = Neo.SmartContract.BinarySerializer.Deserialize(payload!, ExecutionEngineLimits.Default with
         {
             MaxItemSize = (uint)OracleResponse.MaxResultSize
         });
@@ -54,7 +53,7 @@ public class UT_OracleDnsProtocol
         return (VmStruct)item;
     }
 
-    private static (string Name, string Type, VmArray Answers) ParseEnvelope(string? payload)
+    private static (string Name, string Type, VmArray Answers) ParseEnvelope(byte[]? payload)
     {
         VmStruct envelope = DeserializeEnvelope(payload);
         Assert.AreEqual(3, envelope.Count);
@@ -104,7 +103,7 @@ public class UT_OracleDnsProtocol
     public async Task ProcessAsync_RejectsUnsupportedClass()
     {
         using var protocol = new OracleDnsProtocol(new StubHandler(_ => throw new InvalidOperationException("Should not send when class is invalid")));
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com?CLASS=CH"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com?CLASS=CH"), CancellationToken.None);
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "class");
     }
@@ -126,7 +125,7 @@ public class UT_OracleDnsProtocol
             };
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?CLASS=IN;TYPE=TXT"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?CLASS=IN;TYPE=TXT"), CancellationToken.None);
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, _, answers) = ParseEnvelope(payload);
         VmStruct answer0 = ParseAnswer(answers[0]);
@@ -146,7 +145,7 @@ public class UT_OracleDnsProtocol
         });
 
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=TXT"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=TXT"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         Assert.IsNotNull(payload);
@@ -208,7 +207,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:big.example.com?TYPE=TXT"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:big.example.com?TYPE=TXT"), CancellationToken.None);
         Assert.AreEqual(OracleResponseCode.ResponseTooLarge, code);
         Assert.IsNull(payload);
     }
@@ -256,7 +255,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:big.example?TYPE=TLSA"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:big.example?TYPE=TLSA"), CancellationToken.None);
         Assert.AreEqual(OracleResponseCode.ResponseTooLarge, code);
         Assert.IsNull(payload);
     }
@@ -301,7 +300,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:many.example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:many.example.com?TYPE=A"), CancellationToken.None);
         Assert.AreEqual(OracleResponseCode.ResponseTooLarge, code);
         Assert.IsNull(payload);
     }
@@ -323,7 +322,7 @@ public class UT_OracleDnsProtocol
             };
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
         Assert.AreEqual(OracleResponseCode.NotFound, code);
         Assert.IsNull(payload);
     }
@@ -342,7 +341,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:plain.example.com?TYPE=TXT"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:plain.example.com?TYPE=TXT"), CancellationToken.None);
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, _, answers) = ParseEnvelope(payload);
         Assert.AreEqual(1, answers.Count);
@@ -370,7 +369,7 @@ public class UT_OracleDnsProtocol
             };
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:1alhai._domainkey.icloud.com?TYPE=TXT"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:1alhai._domainkey.icloud.com?TYPE=TXT"), CancellationToken.None);
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (name, type, answers) = ParseEnvelope(payload);
         Assert.AreEqual("1alhai._domainkey.icloud.com", name);
@@ -407,7 +406,7 @@ public class UT_OracleDnsProtocol
 
             Assert.AreEqual(OracleResponseCode.Success, code);
             Assert.IsNotNull(payload);
-            Assert.IsTrue(serializedPayloads.Add(payload!), $"Serialized payload collided for chunks: {string.Join(" | ", chunks)}");
+            Assert.IsTrue(serializedPayloads.Add(Convert.ToHexString(payload!)), $"Serialized payload collided for chunks: {string.Join(" | ", chunks)}");
 
             var (_, _, answers) = ParseEnvelope(payload);
             Assert.AreEqual(1, answers.Count);
@@ -587,7 +586,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, type, answers) = ParseEnvelope(payload);
@@ -611,7 +610,7 @@ public class UT_OracleDnsProtocol
         });
         using var protocol = new OracleDnsProtocol(handler);
         // No TYPE specified - should default to A
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, type, _) = ParseEnvelope(payload);
@@ -637,7 +636,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=AAAA"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=AAAA"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, type, answers) = ParseEnvelope(payload);
@@ -672,7 +671,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:cert.example.com?TYPE=CERT"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:cert.example.com?TYPE=CERT"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, _, answers) = ParseEnvelope(payload);
@@ -686,7 +685,7 @@ public class UT_OracleDnsProtocol
 
     #region DNS Name Compression Tests
 
-    private static async Task<(OracleResponseCode, string?)> QueryAsync(string uri, byte[] response)
+    private static async Task<(OracleResponseCode, byte[]?)> QueryAsync(string uri, byte[] response)
     {
         using var protocol = new OracleDnsProtocol(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
@@ -750,7 +749,7 @@ public class UT_OracleDnsProtocol
             BuildDnsResponse("example.com", (ushort)recordType, 90, [.. expanded]));
         Assert.AreEqual(OracleResponseCode.Success, code);
         Assert.AreEqual(OracleResponseCode.Success, secondCode);
-        Assert.AreEqual(secondPayload, payload);
+        CollectionAssert.AreEqual(secondPayload, payload);
         var (name, _, answers) = ParseEnvelope(payload);
         Assert.AreEqual("example.com", name);
         var answer = ParseAnswer(answers[0]);
@@ -804,7 +803,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, _, answers) = ParseEnvelope(payload);
@@ -853,7 +852,7 @@ public class UT_OracleDnsProtocol
             }
         }, echoDnsQueryId: false);
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "ID");
@@ -872,7 +871,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "question");
@@ -903,7 +902,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "backwards");
@@ -922,7 +921,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=TXT"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com?TYPE=TXT"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "truncated");
@@ -937,7 +936,7 @@ public class UT_OracleDnsProtocol
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "500");
@@ -948,7 +947,7 @@ public class UT_OracleDnsProtocol
     {
         var handler = new StubHandler(_ => throw new TaskCanceledException());
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Timeout, code);
         Assert.IsNull(payload);
@@ -968,7 +967,7 @@ public class UT_OracleDnsProtocol
         }, echoDnsQueryId: false);
 
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
 
         Assert.IsTrue(bodyStream.FirstChunkRead);
         Assert.IsGreaterThanOrEqualTo(2, bodyStream.ReadCalls);
@@ -1009,7 +1008,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "RCODE 2");
@@ -1028,7 +1027,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.NotFound, code);
         Assert.IsNull(payload);
@@ -1040,7 +1039,7 @@ public class UT_OracleDnsProtocol
         // Should reject before sending any request
         var handler = new StubHandler(_ => throw new InvalidOperationException("Should not send"));
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns://127.0.0.1/example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns://127.0.0.1/example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "Private resolver");
@@ -1051,7 +1050,7 @@ public class UT_OracleDnsProtocol
     {
         var handler = new StubHandler(_ => throw new InvalidOperationException("Should not send"));
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns://sub.localhost/example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns://sub.localhost/example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "Private resolver");
@@ -1073,7 +1072,7 @@ public class UT_OracleDnsProtocol
     public async Task ProcessAsync_RejectsUnsupportedRecordType()
     {
         using var protocol = new OracleDnsProtocol(new StubHandler(_ => throw new InvalidOperationException("Should not send")));
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=INVALID"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com?TYPE=INVALID"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "INVALID");
@@ -1098,7 +1097,7 @@ public class UT_OracleDnsProtocol
         });
         using var protocol = new OracleDnsProtocol(handler);
         // Use numeric type 1 instead of "A"
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=1"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=1"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, type, _) = ParseEnvelope(payload);
@@ -1119,7 +1118,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=txt"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=txt"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
     }
@@ -1128,7 +1127,7 @@ public class UT_OracleDnsProtocol
     public async Task ProcessAsync_RejectsOutOfRangeNumericRecordType()
     {
         using var protocol = new OracleDnsProtocol(new StubHandler(_ => throw new InvalidOperationException("Should not send")));
-        (OracleResponseCode code, string? message) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=70000"), CancellationToken.None);
+        (OracleResponseCode code, _, string? message) = await protocol.ProcessDetailedAsync(new Uri("dns:example.com?TYPE=70000"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Error, code);
         StringAssert.Contains(message, "70000");
@@ -1239,7 +1238,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, _, answers) = ParseEnvelope(payload);
@@ -1267,7 +1266,7 @@ public class UT_OracleDnsProtocol
             }
         });
         using var protocol = new OracleDnsProtocol(handler);
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(new Uri("dns:example.com?TYPE=A"), CancellationToken.None);
 
         Assert.AreEqual(OracleResponseCode.Success, code);
         var (_, _, answers) = ParseEnvelope(payload);
@@ -1312,7 +1311,7 @@ public class UT_OracleDnsProtocol
     public void BuildDnsQuery_RejectsNonAsciiLabels()
     {
         Assert.ThrowsExactly<FormatException>(() => OracleDnsProtocol.BuildQueryName(new Uri("dns:m%C3%BCnchen.example")));
-        Assert.ThrowsExactly<FormatException>(() => OracleDnsProtocol.BuildDnsQuery("münchen.example", 1));
+        Assert.ThrowsExactly<FormatException>(() => OracleDnsProtocol.BuildDnsQuery("mÃ¼nchen.example", 1));
     }
 
     [TestMethod]
@@ -1417,7 +1416,7 @@ public class UT_OracleDnsProtocol
         using var protocol = new OracleDnsProtocol();
 
         // But use Google via authority
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(
             new Uri("dns://dns.google/google.com?TYPE=A"),
             CancellationToken.None);
 
@@ -1436,7 +1435,7 @@ public class UT_OracleDnsProtocol
         using var protocol = new OracleDnsProtocol();
 
         // But use Cloudflare via authority
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(
             new Uri("dns://cloudflare-dns.com/cloudflare.com?TYPE=A"),
             CancellationToken.None);
 
@@ -1525,7 +1524,7 @@ public class UT_OracleDnsProtocol
         if (!ShouldRunLiveDoHTests()) return;
         LoadSettingsWithEndpoint(endpoint);
         using var protocol = new OracleDnsProtocol();
-        (OracleResponseCode code, string? payload) = await protocol.ProcessAsync(
+        (OracleResponseCode code, byte[]? payload) = await protocol.ProcessAsync(
             new Uri($"dns:{domain}?TYPE={recordType}"),
             CancellationToken.None);
 
@@ -1772,5 +1771,34 @@ public class UT_OracleDnsProtocol
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [TestMethod]
+    public async Task ProcessBytesAsync_RedactsPayloadInLogAndFilterRejectsNonEmptyFilter()
+    {
+        byte[] txtRdata = BuildTxtRdata("hello");
+        byte[] dnsResponse = BuildDnsResponse("example.com", 16, 300, txtRdata);
+        using var protocol = new OracleDnsProtocol(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(dnsResponse)
+            {
+                Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/dns-message") }
+            }
+        }));
+        IOracleProtocol oracleProtocol = protocol;
+        var (code, data, logData) = await oracleProtocol.ProcessBytesAsync(new Uri("dns:example.com?TYPE=TXT"), CancellationToken.None);
+        Assert.AreEqual(OracleResponseCode.Success, code);
+        Assert.IsNotNull(data);
+        Assert.AreEqual($"<stackitem:{data.Length} bytes>", logData);
+        Assert.AreSame(data, oracleProtocol.Filter(data, string.Empty));
+        Assert.ThrowsExactly<InvalidOperationException>(() => oracleProtocol.Filter(data, "$"));
+    }
+
+    [TestMethod]
+    public async Task InterfaceProcessAsync_ThrowsNotSupportedException()
+    {
+        using var protocol = new OracleDnsProtocol(new StubHandler(_ => throw new InvalidOperationException("Should not send")));
+        IOracleProtocol oracleProtocol = protocol;
+        await Assert.ThrowsExactlyAsync<NotSupportedException>(() => oracleProtocol.ProcessAsync(new Uri("dns:example.com"), CancellationToken.None));
     }
 }

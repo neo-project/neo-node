@@ -121,7 +121,31 @@ class OracleDnsProtocol : IOracleProtocol
         client.Dispose();
     }
 
-    public async Task<(OracleResponseCode, string?)> ProcessAsync(Uri uri, CancellationToken cancellation)
+    public async Task<(OracleResponseCode, byte[]?)> ProcessAsync(Uri uri, CancellationToken cancellation)
+    {
+        (OracleResponseCode code, byte[]? data, _) = await ProcessDetailedAsync(uri, cancellation);
+        return (code, data);
+    }
+
+    Task<(OracleResponseCode, string)> IOracleProtocol.ProcessAsync(Uri uri, CancellationToken cancellation)
+        => throw new NotSupportedException("Use ProcessBytesAsync for dns: requests.");
+
+    async Task<(OracleResponseCode Code, byte[] Data, string LogData)> IOracleProtocol.ProcessBytesAsync(Uri uri, CancellationToken cancellation)
+    {
+        (OracleResponseCode code, byte[]? data, string? logData) = await ProcessDetailedAsync(uri, cancellation);
+        return (code, data!, logData!);
+    }
+
+    byte[] IOracleProtocol.Filter(byte[] data, string filterArgs)
+    {
+        if (!string.IsNullOrEmpty(filterArgs))
+            throw new InvalidOperationException("Filter is not supported for dns: requests.");
+        if (data is null)
+            throw new InvalidOperationException("Missing DNS stack item payload.");
+        return data;
+    }
+
+    internal async Task<(OracleResponseCode Code, byte[]? Data, string? LogData)> ProcessDetailedAsync(Uri uri, CancellationToken cancellation)
     {
         EnsureConfigured();
 
@@ -137,7 +161,7 @@ class OracleDnsProtocol : IOracleProtocol
         }
         catch (Exception ex)
         {
-            return (OracleResponseCode.Error, ex.Message);
+            return (OracleResponseCode.Error, null, ex.Message);
         }
 
         int recordType;
@@ -149,7 +173,7 @@ class OracleDnsProtocol : IOracleProtocol
         }
         catch (Exception ex)
         {
-            return (OracleResponseCode.Error, ex.Message);
+            return (OracleResponseCode.Error, null, ex.Message);
         }
 
         OracleService.PluginLogger?.Debug("Request: {QueryName} ({RecordType}) via {Host}", queryName, recordTypeLabel, resolverEndpoint.Host);
@@ -161,7 +185,7 @@ class OracleDnsProtocol : IOracleProtocol
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
-            return (OracleResponseCode.Timeout, null);
+            return (OracleResponseCode.Timeout, null, null);
         }
         catch (OperationCanceledException)
         {
@@ -169,26 +193,26 @@ class OracleDnsProtocol : IOracleProtocol
         }
         catch (ResponseTooLargeException)
         {
-            return (OracleResponseCode.ResponseTooLarge, null);
+            return (OracleResponseCode.ResponseTooLarge, null, null);
         }
         catch (UnsupportedContentTypeException)
         {
-            return (OracleResponseCode.ContentTypeNotSupported, null);
+            return (OracleResponseCode.ContentTypeNotSupported, null, null);
         }
         catch (Exception ex)
         {
-            return (OracleResponseCode.Error, ex.Message);
+            return (OracleResponseCode.Error, null, ex.Message);
         }
 
         // RCODE 3 = NXDOMAIN
         if (dnsResponse.ResponseCode == 3)
-            return (OracleResponseCode.NotFound, null);
+            return (OracleResponseCode.NotFound, null, null);
 
         if (dnsResponse.ResponseCode != 0)
-            return (OracleResponseCode.Error, $"DNS error (RCODE {dnsResponse.ResponseCode})");
+            return (OracleResponseCode.Error, null, $"DNS error (RCODE {dnsResponse.ResponseCode})");
 
         if (dnsResponse.Answers.Count == 0)
-            return (OracleResponseCode.NotFound, null);
+            return (OracleResponseCode.NotFound, null, null);
 
         ResultAnswer[] answers;
         try
@@ -208,7 +232,7 @@ class OracleDnsProtocol : IOracleProtocol
         }
         catch (Exception ex)
         {
-            return (OracleResponseCode.Error, ex.Message);
+            return (OracleResponseCode.Error, null, ex.Message);
         }
 
         byte[] stackBytes;
@@ -218,10 +242,11 @@ class OracleDnsProtocol : IOracleProtocol
         }
         catch (Exception ex) when (ex is InvalidOperationException or FormatException)
         {
-            return (OracleResponseCode.ResponseTooLarge, null);
+            return (OracleResponseCode.ResponseTooLarge, null, null);
         }
 
-        return (OracleResponseCode.Success, Convert.ToBase64String(stackBytes));
+        string logSummary = stackBytes.Length == 0 ? "<stackitem:empty>" : $"<stackitem:{stackBytes.Length} bytes>";
+        return (OracleResponseCode.Success, stackBytes, logSummary);
     }
 
     private static byte[] SerializeStackItemEnvelope(string name, string recordType, IEnumerable<ResultAnswer> answers)
