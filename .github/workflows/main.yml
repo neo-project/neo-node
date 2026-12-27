@@ -297,6 +297,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master-n3' && github.repository == 'neo-project/neo-node'
     needs: Test
     runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-release-${{ github.ref }}
+      queue: max
     permissions:
       contents: write
       id-token: write
