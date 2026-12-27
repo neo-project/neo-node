@@ -74,7 +74,9 @@ Notes:
 - The query and answer names are lowercase. `Answers` includes aliases returned alongside the requested records, sorts by name/type/data, and sets `Ttl` to `0`.
 - NS, CNAME, MX, PTR, SOA and SRV data is base64-encoded DNS wire data with all embedded names expanded and lowercased. Numeric fields retain their wire encoding.
 - TXT data uses quoted strings separated by spaces, with `\` and `"` inside each chunk escaped as `\\` and `\"`. For example, a record with two chunks is returned as `"first" "second"`, and a single chunk containing `a"b\c` is returned as `"a\"b\\c"`.
+- TXT records must contain at least one chunk. Each chunk must be valid UTF-8 and may be empty. Unsupported encodings return `OracleResponseCode.Error`.
 - CERT records are returned verbatim in `Answer[3]` (type, key tag, algorithm, base64 payload). Contracts can parse the certificate themselves if needed.
+- Invalid A or AAAA lengths and truncated CERT headers return `OracleResponseCode.Error`.
 - If the DoH server responds with NXDOMAIN, the oracle returns `OracleResponseCode.NotFound`.
 - Results exceeding `OracleResponse.MaxResultSize` yield `OracleResponseCode.ResponseTooLarge`.
 - Oracle `filter` is not supported for DNS responses in struct mode; pass an empty filter string.

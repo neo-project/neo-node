@@ -381,6 +381,29 @@ public class UT_OracleDnsProtocol
     }
 
     [TestMethod]
+    [DataRow(0x80)]
+    [DataRow(0xff)]
+    public async Task ProcessAsync_RejectsInvalidUtf8InTxtChunk(int octet)
+    {
+        var response = BuildDnsResponse("example.com", 16, 30, [1, (byte)octet]);
+        var (code, payload) = await QueryAsync("dns:example.com?TYPE=TXT", response);
+
+        Assert.AreEqual(OracleResponseCode.Error, code);
+        Assert.IsNull(payload);
+    }
+
+    [TestMethod]
+    public async Task ProcessAsync_PreservesEncodedReplacementCharacterInTxtChunk()
+    {
+        var response = BuildDnsResponse("example.com", 16, 30, [3, 0xef, 0xbf, 0xbd]);
+        var (code, payload) = await QueryAsync("dns:example.com?TYPE=TXT", response);
+
+        Assert.AreEqual(OracleResponseCode.Success, code);
+        var (_, _, answers) = ParseEnvelope(payload);
+        Assert.AreEqual("\"\ufffd\"", ParseAnswer(answers[0])[3].GetString());
+    }
+
+    [TestMethod]
     public async Task ProcessAsync_EscapesQuotesAndBackslashesInTxtChunksUnambiguously()
     {
         (string[] Chunks, string Expected)[] cases =
@@ -712,6 +735,25 @@ public class UT_OracleDnsProtocol
         Assert.AreEqual("1.2.3.4", ParseAnswer(answers[0])[3].GetString());
         Assert.AreEqual("CNAME", ParseAnswer(answers[1])[1].GetString());
         Assert.AreEqual(Convert.ToBase64String("\u0007example\u0003com\0"u8), ParseAnswer(answers[1])[3].GetString());
+    }
+
+    [TestMethod]
+    [DataRow(1, 0)]
+    [DataRow(1, 3)]
+    [DataRow(1, 5)]
+    [DataRow(16, 0)]
+    [DataRow(28, 0)]
+    [DataRow(28, 15)]
+    [DataRow(28, 17)]
+    [DataRow(37, 0)]
+    [DataRow(37, 4)]
+    public async Task ProcessAsync_RejectsInvalidRDataLength(int type, int length)
+    {
+        var response = BuildDnsResponse("example.com", (ushort)type, 30, new byte[length]);
+        var (code, payload) = await QueryAsync($"dns:example.com?TYPE={type}", response);
+
+        Assert.AreEqual(OracleResponseCode.Error, code);
+        Assert.IsNull(payload);
     }
 
     [TestMethod]

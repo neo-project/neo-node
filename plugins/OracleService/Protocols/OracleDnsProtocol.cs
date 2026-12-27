@@ -751,13 +751,11 @@ class OracleDnsProtocol : IOracleProtocol
     /// </summary>
     private static string FormatRData(ushort type, byte[] rdata)
     {
-        if (rdata is null || rdata.Length == 0)
-            return string.Empty;
-
         return type switch
         {
             1 when rdata.Length == 4 => new IPAddress(rdata).ToString(), // A
             28 when rdata.Length == 16 => new IPAddress(rdata).ToString(), // AAAA
+            1 or 28 => throw new FormatException("Invalid address record length."),
             16 => FormatTxtRecord(rdata), // TXT
             37 => FormatCertRecord(rdata), // CERT
             _ => Convert.ToBase64String(rdata)
@@ -769,6 +767,9 @@ class OracleDnsProtocol : IOracleProtocol
     /// </summary>
     private static string FormatTxtRecord(byte[] rdata)
     {
+        if (rdata.Length == 0)
+            throw new FormatException("TXT record must contain at least one string.");
+
         StringBuilder result = new();
         int offset = 0;
 
@@ -782,7 +783,7 @@ class OracleDnsProtocol : IOracleProtocol
                 result.Append(' ');
 
             result.Append('"');
-            string chunk = Encoding.UTF8.GetString(rdata, offset, length);
+            string chunk = Utility.StrictUTF8.GetString(rdata, offset, length);
             foreach (char c in chunk)
             {
                 if (c is '\\' or '"')
@@ -802,7 +803,7 @@ class OracleDnsProtocol : IOracleProtocol
     private static string FormatCertRecord(byte[] rdata)
     {
         if (rdata.Length < 5)
-            return Convert.ToBase64String(rdata);
+            throw new FormatException("CERT record header is truncated.");
 
         ushort certType = BinaryPrimitives.ReadUInt16BigEndian(rdata.AsSpan(0, 2));
         ushort keyTag = BinaryPrimitives.ReadUInt16BigEndian(rdata.AsSpan(2, 2));
