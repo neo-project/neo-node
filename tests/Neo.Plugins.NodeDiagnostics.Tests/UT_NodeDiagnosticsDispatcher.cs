@@ -294,10 +294,16 @@ public class UT_NodeDiagnosticsDispatcher
             consensusStallThresholdSeconds: 120);
         using var dispatcher = new NodeDiagnosticsDispatcher(settings, client);
         var now = DateTimeOffset.UtcNow;
-        dispatcher.RecordBlockPersisted(100, now - TimeSpan.FromSeconds(121));
+        dispatcher.RecordBlockPersisted(100, now - TimeSpan.FromSeconds(121), headerHeight: 110);
+        dispatcher.RecordBlockPersisted(100, now.AddSeconds(-2), headerHeight: 120);
+        dispatcher.RecordBlockPersisted(99, now.AddSeconds(-1), headerHeight: 119);
 
         var sent = await dispatcher.SendConsensusStallIfNeededAsync(now, CancellationToken.None);
-        var duplicate = await dispatcher.SendConsensusStallIfNeededAsync(now.AddSeconds(1), CancellationToken.None);
+
+        // Neither a delayed poll nor the next current poll should rearm the same alert.
+        dispatcher.RecordBlockPersisted(99, now, headerHeight: 119);
+        dispatcher.RecordBlockPersisted(100, now, headerHeight: 120);
+        var duplicate = await dispatcher.SendConsensusStallIfNeededAsync(now.AddSeconds(121), CancellationToken.None);
 
         Assert.IsTrue(sent);
         Assert.IsFalse(duplicate);
@@ -307,6 +313,7 @@ public class UT_NodeDiagnosticsDispatcher
         Assert.AreEqual("ConsensusStall", item.GetProperty("eventType").GetString());
         Assert.AreEqual("error", item.GetProperty("severity").GetString());
         Assert.AreEqual(100u, item.GetProperty("blockHeight").GetUInt32());
+        Assert.AreEqual(120u, item.GetProperty("headerHeight").GetUInt32());
         Assert.AreEqual(121, item.GetProperty("secondsSinceLastBlockAdvance").GetInt32());
         Assert.AreEqual("consensus", item.GetProperty("source").GetString());
     }

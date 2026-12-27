@@ -406,6 +406,9 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     {
         lock (_livenessLock)
         {
+            // A ledger read may finish after a newer block has already been committed.
+            if (_lastObservedBlockHeight is uint previous && blockHeight < previous) return;
+
             if (headerHeight is not null)
                 _lastObservedHeaderHeight = headerHeight;
             else if (_lastObservedHeaderHeight is not null && _lastObservedHeaderHeight.Value < blockHeight)
@@ -425,6 +428,8 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
 
         lock (_livenessLock)
         {
+            if (_lastObservedBlockHeight != blockHeight) return [];
+
             if (_lastReportedConsensusStallHeight != blockHeight)
             {
                 _lastReportedConsensusStallHeight = blockHeight;
