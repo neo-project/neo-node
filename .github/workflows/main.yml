@@ -40,11 +40,10 @@ jobs:
         set -euo pipefail
         docs_only=false
         if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
-          mapfile -t changed_files < <(git -c core.quotepath=false diff --no-renames --name-only HEAD^1..HEAD)
-          if [[ ${#changed_files[@]} -gt 0 ]]; then
+          git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed-files"
+          if [[ -s "$RUNNER_TEMP/changed-files" ]]; then
             docs_only=true
-            for f in "${changed_files[@]}"; do
-              f="${f%$'\r'}"
+            while IFS= read -r -d '' f; do
               case "$f" in
                 *.[mM][dD]|docs/*|LICENSE|.gitignore|.gitattributes|CODEOWNERS|.github/CODEOWNERS)
                   ;;
@@ -53,7 +52,7 @@ jobs:
                   break
                   ;;
               esac
-            done
+            done < "$RUNNER_TEMP/changed-files"
           fi
         fi
         echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -81,10 +80,9 @@ jobs:
       run: |
         set -euo pipefail
         if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
-          mapfile -t all_changed < <(git -c core.quotepath=false diff --no-renames --name-only HEAD^1..HEAD)
           full_check=false
           cs_files=()
-          for f in "${all_changed[@]}"; do
+          while IFS= read -r -d '' f; do
             case "$f" in
               .editorconfig|*/.editorconfig|Directory.Build.*|*/Directory.Build.*|Directory.Packages.props|*/Directory.Packages.props|global.json|*.csproj|*.sln|*.slnx)
                 full_check=true
@@ -96,7 +94,7 @@ jobs:
                 fi
                 ;;
             esac
-          done
+          done < "$RUNNER_TEMP/changed-files"
           if [[ "$full_check" == "true" ]]; then
             dotnet format neo-node.sln --no-restore --verify-no-changes --verbosity minimal
           elif [[ ${#cs_files[@]} -gt 0 ]]; then
@@ -158,11 +156,10 @@ jobs:
         set -euo pipefail
         docs_only=false
         if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
-          mapfile -t changed_files < <(git -c core.quotepath=false diff --no-renames --name-only HEAD^1..HEAD)
-          if [[ ${#changed_files[@]} -gt 0 ]]; then
+          git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed-files"
+          if [[ -s "$RUNNER_TEMP/changed-files" ]]; then
             docs_only=true
-            for f in "${changed_files[@]}"; do
-              f="${f%$'\r'}"
+            while IFS= read -r -d '' f; do
               case "$f" in
                 *.[mM][dD]|docs/*|LICENSE|.gitignore|.gitattributes|CODEOWNERS|.github/CODEOWNERS)
                   ;;
@@ -171,7 +168,7 @@ jobs:
                   break
                   ;;
               esac
-            done
+            done < "$RUNNER_TEMP/changed-files"
           fi
         fi
         echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -246,11 +243,10 @@ jobs:
         set -euo pipefail
         docs_only=false
         if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^2 >/dev/null; then
-          mapfile -t changed_files < <(git -c core.quotepath=false diff --no-renames --name-only HEAD^1..HEAD)
-          if [[ ${#changed_files[@]} -gt 0 ]]; then
+          git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed-files"
+          if [[ -s "$RUNNER_TEMP/changed-files" ]]; then
             docs_only=true
-            for f in "${changed_files[@]}"; do
-              f="${f%$'\r'}"
+            while IFS= read -r -d '' f; do
               case "$f" in
                 *.[mM][dD]|docs/*|LICENSE|.gitignore|.gitattributes|CODEOWNERS|.github/CODEOWNERS)
                   ;;
@@ -259,7 +255,7 @@ jobs:
                   break
                   ;;
               esac
-            done
+            done < "$RUNNER_TEMP/changed-files"
           fi
         fi
         echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
