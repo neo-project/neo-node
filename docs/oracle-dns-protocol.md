@@ -73,7 +73,7 @@ Notes:
 
 - The query and answer names are lowercase. `Answers` includes aliases returned alongside the requested records, sorts by name/type/data, and sets `Ttl` to `0`.
 - NS, CNAME, MX, SOA and SRV data is base64-encoded DNS wire data with all embedded names expanded and lowercased. Numeric fields retain their wire encoding.
-- TXT data uses quoted strings separated by spaces. For example, a record with two chunks is returned as `"first" "second"`.
+- TXT data uses quoted strings separated by spaces, with `\` and `"` inside each chunk escaped as `\\` and `\"`. For example, a record with two chunks is returned as `"first" "second"`, and a single chunk containing `a"b\c` is returned as `"a\"b\\c"`.
 - CERT records are returned verbatim in `Answer[3]` (type, key tag, algorithm, base64 payload). Contracts can parse the certificate themselves if needed.
 - If the DoH server responds with NXDOMAIN, the oracle returns `OracleResponseCode.NotFound`.
 - Results exceeding `OracleResponse.MaxResultSize` yield `OracleResponseCode.ResponseTooLarge`.
@@ -100,7 +100,7 @@ public static void OnOracleCallback(string url, byte[] userData, int code, byte[
     foreach (object[] answer in answers)
     {
         if ((string)answer[1] != "TXT") continue;
-        // This DKIM example assumes the TXT chunks contain no embedded quotes.
+        // This DKIM example assumes the TXT chunks contain no embedded quotes or backslashes.
         string text = (string)answer[3];
         if (text.Length < 2) continue;
         string dkim = text.Substring(1, text.Length - 2).Replace("\" \"", "");

@@ -754,7 +754,13 @@ class OracleDnsProtocol : IOracleProtocol
                 result.Append(' ');
 
             result.Append('"');
-            result.Append(Encoding.UTF8.GetString(rdata, offset, length));
+            string chunk = Encoding.UTF8.GetString(rdata, offset, length);
+            foreach (char c in chunk)
+            {
+                if (c is '\\' or '"')
+                    result.Append('\\');
+                result.Append(c);
+            }
             result.Append('"');
             offset += length;
         }

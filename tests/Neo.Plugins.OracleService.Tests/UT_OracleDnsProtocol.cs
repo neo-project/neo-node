@@ -382,6 +382,100 @@ public class UT_OracleDnsProtocol
     }
 
     [TestMethod]
+    public async Task ProcessAsync_EscapesQuotesAndBackslashesInTxtChunksUnambiguously()
+    {
+        (string[] Chunks, string Expected)[] cases =
+        [
+            (["red\" \"blue"], "\"red\\\" \\\"blue\""),
+            (["red", "blue"], "\"red\" \"blue\""),
+            (["redblue"], "\"redblue\""),
+            (["a\\b"], "\"a\\\\b\""),
+            (["a\\\"b"], "\"a\\\\\\\"b\""),
+            (["a\\", "b"], "\"a\\\\\" \"b\""),
+            ([""], "\"\""),
+            (["", ""], "\"\" \"\""),
+        ];
+
+        HashSet<string> serializedPayloads = new(StringComparer.Ordinal);
+        HashSet<string> formattedValues = new(StringComparer.Ordinal);
+
+        foreach (var (chunks, expected) in cases)
+        {
+            byte[] txtRdata = BuildTxtRdataChunks(chunks);
+            byte[] dnsResponse = BuildDnsResponse("txt.example.com", 16, 120, txtRdata);
+            var (code, payload) = await QueryAsync("dns:txt.example.com?TYPE=TXT", dnsResponse);
+
+            Assert.AreEqual(OracleResponseCode.Success, code);
+            Assert.IsNotNull(payload);
+            Assert.IsTrue(serializedPayloads.Add(payload!), $"Serialized payload collided for chunks: {string.Join(" | ", chunks)}");
+
+            var (_, _, answers) = ParseEnvelope(payload);
+            Assert.AreEqual(1, answers.Count);
+            string formatted = ParseAnswer(answers[0])[3].GetString()!;
+            Assert.AreEqual(expected, formatted);
+            Assert.IsTrue(formattedValues.Add(formatted), $"Formatted TXT collided: {formatted}");
+            CollectionAssert.AreEqual(chunks, DecodeTxtChunks(formatted));
+        }
+    }
+
+    private static byte[] BuildTxtRdataChunks(params string[] chunks)
+    {
+        List<byte> rdata = new();
+        foreach (string chunk in chunks)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(chunk);
+            Assert.IsLessThanOrEqualTo(255, bytes.Length);
+            rdata.Add((byte)bytes.Length);
+            rdata.AddRange(bytes);
+        }
+        return [.. rdata];
+    }
+
+    private static string[] DecodeTxtChunks(string formatted)
+    {
+        List<string> chunks = new();
+        int i = 0;
+        while (i < formatted.Length)
+        {
+            if (chunks.Count > 0)
+            {
+                Assert.AreEqual(' ', formatted[i], "Expected space separator between TXT chunks.");
+                i++;
+            }
+
+            Assert.AreEqual('"', formatted[i], "Expected opening quote for TXT chunk.");
+            i++;
+            StringBuilder current = new();
+            bool closed = false;
+            while (i < formatted.Length)
+            {
+                char c = formatted[i++];
+                if (c == '\\')
+                {
+                    Assert.IsLessThan(formatted.Length, i, "Unexpected trailing escape.");
+                    char escaped = formatted[i++];
+                    Assert.IsTrue(escaped is '\\' or '"', $"Unexpected escape sequence: \\{escaped}");
+                    current.Append(escaped);
+                }
+                else if (c == '"')
+                {
+                    closed = true;
+                    break;
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+
+            Assert.IsTrue(closed, "Unterminated quoted TXT chunk.");
+            chunks.Add(current.ToString());
+        }
+
+        return [.. chunks];
+    }
+
+    [TestMethod]
     public void BuildDnsQuery_CreatesValidWireFormat()
     {
         byte[] query = OracleDnsProtocol.BuildDnsQuery("example.com", 16);
