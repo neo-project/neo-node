@@ -64,7 +64,9 @@ public class UT_NodeDiagnosticsDispatcher
     }
 
     [TestMethod]
-    public async Task SendEventsAsync_UsesProviderPayloadForSentry()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task SendEventsAsync_UsesProviderPayloadForSentry(bool includeStackTrace)
     {
         var handler = new TestHttpMessageHandler();
         using var client = new HttpClient(handler);
@@ -80,6 +82,7 @@ public class UT_NodeDiagnosticsDispatcher
                     tokenHeader: "X-Sentry-Auth",
                     tokenScheme: "")
             ],
+            includeStackTrace: includeStackTrace,
             tags: new Dictionary<string, string>
             {
                 ["role"] = "seed"
@@ -97,7 +100,14 @@ public class UT_NodeDiagnosticsDispatcher
         Assert.AreEqual("fatal", document.RootElement.GetProperty("level").GetString());
         Assert.AreEqual("neo-node", document.RootElement.GetProperty("logger").GetString());
         Assert.AreEqual("boom", document.RootElement.GetProperty("message").GetString());
-        Assert.AreEqual(typeof(InvalidOperationException).FullName, document.RootElement.GetProperty("exception").GetProperty("values")[0].GetProperty("type").GetString());
+        var exception = document.RootElement.GetProperty("exception").GetProperty("values")[0];
+        Assert.AreEqual(typeof(InvalidOperationException).FullName, exception.GetProperty("type").GetString());
+        Assert.IsFalse(exception.TryGetProperty("stacktrace", out _));
+        var extra = document.RootElement.GetProperty("extra");
+        if (includeStackTrace)
+            Assert.AreEqual(nodeEvent.StackTrace, extra.GetProperty("exception_text").GetString());
+        else
+            Assert.AreEqual(JsonValueKind.Null, extra.ValueKind);
         var tags = document.RootElement.GetProperty("tags");
         Assert.AreEqual("UnhandledException", tags.GetProperty("event_type").GetString());
         Assert.AreEqual("seed", tags.GetProperty("role").GetString());

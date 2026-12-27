@@ -287,11 +287,12 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
                             new
                             {
                                 type = nodeEvent.ExceptionType,
-                                value = nodeEvent.Message,
-                                stacktrace = nodeEvent.StackTrace
+                                value = nodeEvent.Message
                             }
                         }
                     },
+                // Sentry's stacktrace field requires structured frames. We only retain the exception text.
+                extra = nodeEvent.StackTrace is null ? null : new { exception_text = nodeEvent.StackTrace },
                 tags = CreateTags(nodeEvent)
             },
             NodeDiagnosticsProvider.GoogleCloudErrorReporting => new
