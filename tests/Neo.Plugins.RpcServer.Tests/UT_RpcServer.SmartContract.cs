@@ -139,6 +139,7 @@ public partial class UT_RpcServer
             validatorSigner.AsParameter<SignersAndWitnesses>());
 
         Assert.AreEqual(nameof(VMState.HALT), resp["state"]);
+        Assert.IsNull(resp["exception"]);
         Assert.IsFalse(resp.ContainsProperty("tx"));
         Assert.IsFalse(resp.ContainsProperty("pendingsignature"));
         _rpcServer.wallet = null;
