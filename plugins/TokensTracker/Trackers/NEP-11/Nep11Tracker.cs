@@ -135,13 +135,19 @@ class Nep11Tracker : TrackerBase
             return;
         }
 
-        Put(Nep11BalancePrefix,
-            new Nep11BalanceKey(record.to, record.asset, record.tokenId),
-            new TokenBalance { Balance = toBalance.GetInteger(), LastUpdatedBlock = _currentHeight });
+        SaveBalance(new Nep11BalanceKey(record.to, record.asset, record.tokenId), toBalance.GetInteger());
+        SaveBalance(new Nep11BalanceKey(record.from, record.asset, record.tokenId), fromBalance.GetInteger());
+    }
 
-        Put(Nep11BalancePrefix,
-            new Nep11BalanceKey(record.from, record.asset, record.tokenId),
-            new TokenBalance { Balance = fromBalance.GetInteger(), LastUpdatedBlock = _currentHeight });
+    private void SaveBalance(Nep11BalanceKey key, BigInteger balance)
+    {
+        if (balance.IsZero)
+        {
+            Delete(Nep11BalancePrefix, key);
+            return;
+        }
+
+        Put(Nep11BalancePrefix, key, new TokenBalance { Balance = balance, LastUpdatedBlock = _currentHeight });
     }
 
     private void SaveNFTBalance(TransferRecord record)
@@ -250,6 +256,9 @@ class Nep11Tracker : TrackerBase
         byte[] prefix = Key(Nep11BalancePrefix, userScriptHash);
         foreach (var (key, value) in _db.FindPrefix<Nep11BalanceKey, TokenBalance>(prefix))
         {
+            // Earlier versions stored a zero balance after the last unit of a divisible token was transferred.
+            if (value.Balance.IsZero)
+                continue;
             if (NativeContract.ContractManagement.GetContract(_neoSystem.StoreView, key.AssetScriptHash) is null)
                 continue;
             if (!map.TryGetValue(key.AssetScriptHash, out var list))
