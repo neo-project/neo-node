@@ -32,7 +32,7 @@ public sealed class LogStorageStore : IDisposable
     private static readonly byte Prefix_Engine_Transaction = 0x19;      // TxHash -> Engine_GUID_List
     private static readonly byte Prefix_Block = 0x20;                   // BlockHash, Trigger -> NotifyLog_GUID_List
     private static readonly byte Prefix_Notify = 0x21;                  // NotifyLog_GUID -> ScriptHash, EventName, StackItem_GUID_List
-    private static readonly byte Prefix_Contract = 0x22;                // ScriptHash, TimeStamp, BlockIndex, EventIterIndex -> ContractLogState
+    private static readonly byte Prefix_Contract = 0x22;                // ScriptHash, TimeStamp, EventIterIndex -> ContractLogState
     private static readonly byte Prefix_Execution = 0x23;               // Execution_GUID -> Data, StackItem_GUID_List
     private static readonly byte Prefix_Execution_Block = 0x24;         // BlockHash, Trigger -> Execution_GUID
     private static readonly byte Prefix_Execution_Transaction = 0x25;   // TxHash -> Execution_GUID
@@ -120,12 +120,11 @@ public sealed class LogStorageStore : IDisposable
         return id;
     }
 
-    public void PutContractState(UInt160 scriptHash, ulong timestamp, uint blockIndex, uint iterIndex, ContractLogState state)
+    public void PutContractState(UInt160 scriptHash, ulong timestamp, uint iterIndex, ContractLogState state)
     {
         var key = new KeyBuilder(Prefix_Id, Prefix_Contract)
             .Add(scriptHash)
             .AddBigEndian(timestamp)
-            .AddBigEndian(blockIndex)
             .AddBigEndian(iterIndex)
             .ToArray();
         _snapshot.Put(key, state.ToArray());
@@ -339,13 +338,11 @@ public sealed class LogStorageStore : IDisposable
         return data != null && data.Length > 0;
     }
 
-    public bool TryGetContractState(UInt160 scriptHash, ulong timestamp, uint blockIndex, uint iterIndex,
-        [NotNullWhen(true)] out ContractLogState? state)
+    public bool TryGetContractState(UInt160 scriptHash, ulong timestamp, uint iterIndex, [NotNullWhen(true)] out ContractLogState? state)
     {
         var key = new KeyBuilder(Prefix_Id, Prefix_Contract)
             .Add(scriptHash)
             .AddBigEndian(timestamp)
-            .AddBigEndian(blockIndex)
             .AddBigEndian(iterIndex)
             .ToArray();
         state = _snapshot.TryGet(key, out var data) ? data.AsSerializable<ContractLogState>()! : null;

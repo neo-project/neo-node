@@ -273,7 +273,7 @@ public sealed class NeoStore : IDisposable
         foreach (var notifyItem in appExecution.Notifications)
         {
             var stackItemStateIds = CreateStackItemIdList(logStore, notifyItem); // Save notify stack items
-            logStore.PutContractState(notifyItem.ScriptHash, block.Timestamp, block.Index, iterIndex++,
+            logStore.PutContractState(notifyItem.ScriptHash, block.Timestamp, iterIndex++,
                 ContractLogState.Create(appExecution, notifyItem, stackItemStateIds));
             lstNotifyLogIds.Add(logStore.PutNotifyState(NotifyLogState.Create(notifyItem, stackItemStateIds)));
         }
