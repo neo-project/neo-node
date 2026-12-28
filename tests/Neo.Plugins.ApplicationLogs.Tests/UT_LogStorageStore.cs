@@ -271,22 +271,21 @@ public class UT_LogStorageStore
         var scriptHash = UInt160.Parse("0x0000000000000000000000000000000000000000");
         var timestamp = 100ul;
         var blockIndex = 2u;
-        var executionIndex = 3u;
         var notificationIndex = 1u;
-        using var lss = new LogStorageStore(snapshot, blockIndex);
+        using var lss = new LogStorageStore(snapshot);
 
-        var ok = lss.TryGetContractState(scriptHash, timestamp, blockIndex, executionIndex, notificationIndex, out var actualState);
+        var ok = lss.TryGetContractState(scriptHash, timestamp, blockIndex, notificationIndex, out var actualState);
         Assert.IsFalse(ok);
         Assert.IsNull(actualState);
 
         var state = CreateContractState(scriptHash, UInt256.Zero, TriggerType.All, "Test");
 
-        lss.PutContractState(scriptHash, timestamp, executionIndex, notificationIndex, state);
+        lss.PutContractState(scriptHash, timestamp, blockIndex, notificationIndex, state);
         snapshot.Commit();
 
         using var snapshot2 = store.GetSnapshot();
         using var lss2 = new LogStorageStore(snapshot2);
-        ok = lss2.TryGetContractState(scriptHash, timestamp, blockIndex, executionIndex, notificationIndex, out actualState);
+        ok = lss2.TryGetContractState(scriptHash, timestamp, blockIndex, notificationIndex, out actualState);
         Assert.IsTrue(ok);
         Assert.AreEqual(state, actualState);
     }
@@ -306,11 +305,11 @@ public class UT_LogStorageStore
             UInt256.Parse("0x0000000000000000000000000000000000000000000000000000000000000002"), TriggerType.Application, "SecondTransactionEvent");
         var systemState = CreateContractState(scriptHash, UInt256.Zero, TriggerType.PostPersist, "SystemEvent");
 
-        using (var lss = new LogStorageStore(snapshot, blockIndex))
+        using (var lss = new LogStorageStore(snapshot))
         {
-            lss.PutContractState(scriptHash, timestamp, 0, 0, firstTransactionState);
-            lss.PutContractState(scriptHash, timestamp, 1, 0, secondTransactionState);
-            lss.PutContractState(scriptHash, timestamp, 2, 0, systemState);
+            lss.PutContractState(scriptHash, timestamp, blockIndex, 0, firstTransactionState);
+            lss.PutContractState(scriptHash, timestamp, blockIndex, 1, secondTransactionState);
+            lss.PutContractState(scriptHash, timestamp, blockIndex, 2, systemState);
         }
         snapshot.Commit();
 
