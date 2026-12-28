@@ -172,11 +172,12 @@ public sealed class NeoStore : IDisposable
     {
         ArgumentNullException.ThrowIfNull(_blocklogsnapshot, nameof(_blocklogsnapshot));
 
-        foreach (var appExecution in applicationExecutedList)
+        for (var executionIndex = 0; executionIndex < applicationExecutedList.Count; executionIndex++)
         {
+            var appExecution = applicationExecutedList[executionIndex];
             using var lss = new LogStorageStore(_blocklogsnapshot, block.Index);
             var exeStateId = PutExecutionLogBlock(lss, block, appExecution);
-            PutBlockAndTransactionLog(lss, block, appExecution, exeStateId);
+            PutBlockAndTransactionLog(lss, block, appExecution, exeStateId, (uint)executionIndex);
         }
     }
 
@@ -262,7 +263,8 @@ public sealed class NeoStore : IDisposable
         return null;
     }
 
-    private static void PutBlockAndTransactionLog(LogStorageStore logStore, Block block, Blockchain.ApplicationExecuted appExecution, Guid executionStateId)
+    private static void PutBlockAndTransactionLog(LogStorageStore logStore, Block block, Blockchain.ApplicationExecuted appExecution,
+        Guid executionStateId, uint executionIndex)
     {
         if (appExecution.Transaction != null)
             logStore.PutExecutionTransactionState(appExecution.Transaction.Hash, executionStateId); // For looking up execution log by transaction hash
@@ -272,7 +274,7 @@ public sealed class NeoStore : IDisposable
         {
             var notifyItem = appExecution.Notifications[i];
             var stackItemStateIds = CreateStackItemIdList(logStore, notifyItem); // Save notify stack items
-            logStore.PutContractState(notifyItem.ScriptHash, block.Timestamp, i, // save notifylog for the contracts
+            logStore.PutContractState(notifyItem.ScriptHash, block.Timestamp, executionIndex, i, // save notifylog for the contracts
                 ContractLogState.Create(appExecution, notifyItem, stackItemStateIds));
             lstNotifyLogIds.Add(logStore.PutNotifyState(NotifyLogState.Create(notifyItem, stackItemStateIds)));
         }
