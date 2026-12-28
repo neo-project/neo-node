@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using System.Net;
+using System.Reflection;
 using System.Text.Json;
 
 namespace Neo.Plugins.NodeDiagnostics.Tests;
@@ -637,6 +638,83 @@ public class UT_NodeDiagnosticsDispatcher
         var item = document.RootElement.GetProperty("events")[0];
         Assert.AreEqual("fatal", item.GetProperty("severity").GetString());
         Assert.AreEqual("fatal crash", item.GetProperty("message").GetString());
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public void ExceptionHandlers_DoNotSubmitToRetiredOrReplacementDispatcher(bool unobserved, bool replace)
+    {
+        var handler = new TestHttpMessageHandler();
+        using var client = new HttpClient(handler);
+        var settings = NodeDiagnosticsSettings.Create(sinks:
+        [
+            new NodeDiagnosticsSinkSettings("errors", NodeDiagnosticsSinkKind.ErrorCollector,
+                NodeDiagnosticsProvider.CustomWebhook, new Uri("https://collector.example/errors"))
+        ]);
+        using var dispatcher = new NodeDiagnosticsDispatcher(settings, client);
+        using var replacement = new NodeDiagnosticsDispatcher(settings, client);
+        using var plugin = new NodeDiagnosticsPlugin();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        try
+        {
+            var field = typeof(NodeDiagnosticsPlugin).GetField("_dispatcher", flags)!;
+            field.SetValue(plugin, dispatcher);
+            // Retire the dispatcher after the callback starts but before it can submit the report.
+            var retired = false;
+            var exception = new CallbackException(() =>
+            {
+                if (retired) return;
+                retired = true;
+                if (replace)
+                {
+                    field.SetValue(plugin, replacement);
+                    dispatcher.Dispose();
+                }
+                else
+                {
+                    plugin.Dispose();
+                }
+            });
+            if (unobserved)
+            {
+                var callback = typeof(NodeDiagnosticsPlugin).GetMethod("TaskScheduler_UnobservedTaskException", flags)!;
+                var args = new UnobservedTaskExceptionEventArgs(new AggregateException(exception));
+                callback.Invoke(plugin, [this, args]);
+                Assert.IsFalse(args.Observed);
+                var next = new UnobservedTaskExceptionEventArgs(new AggregateException(new Exception("next")));
+                callback.Invoke(plugin, [this, next]);
+                Assert.AreEqual(replace, next.Observed);
+            }
+            else
+            {
+                var callback = typeof(NodeDiagnosticsPlugin).GetMethod("CurrentDomain_UnhandledException", flags)!;
+                var args = new UnhandledExceptionEventArgs(exception, isTerminating: true);
+                callback.Invoke(plugin, [this, args]);
+                Assert.IsEmpty(handler.Requests);
+                callback.Invoke(plugin, [this, new UnhandledExceptionEventArgs(new Exception("next"), isTerminating: true)]);
+                Assert.HasCount(replace ? 1 : 0, handler.Requests);
+            }
+            Assert.IsTrue(retired);
+        }
+        finally
+        {
+            Plugin.Plugins.Remove(plugin);
+        }
+    }
+
+    private sealed class CallbackException(Action onMessage) : Exception
+    {
+        public override string Message
+        {
+            get
+            {
+                onMessage();
+                return "test error";
+            }
+        }
     }
 
     [TestMethod]

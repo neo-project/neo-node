@@ -74,7 +74,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
 
     public bool TryEnqueue(NodeDiagnosticsEvent nodeEvent)
     {
-        if (!_settings.Enabled || !_settings.HasEventSinks) return false;
+        if (Volatile.Read(ref _disposed) != 0 || !_settings.Enabled || !_settings.HasEventSinks) return false;
         if (!_settings.Sinks.Any(sink => sink.Accepts(nodeEvent))) return false;
         nodeEvent = EnrichWithNodeState(nodeEvent);
 
@@ -103,7 +103,7 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
 
     public bool SendNow(NodeDiagnosticsEvent nodeEvent)
     {
-        if (!_settings.Enabled || !_settings.Sinks.Any(sink => sink.Accepts(nodeEvent))) return false;
+        if (Volatile.Read(ref _disposed) != 0 || !_settings.Enabled || !_settings.Sinks.Any(sink => sink.Accepts(nodeEvent))) return false;
         nodeEvent = EnrichWithNodeState(nodeEvent);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(_settings.FlushTimeoutMilliseconds));
         try

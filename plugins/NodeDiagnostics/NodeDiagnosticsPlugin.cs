@@ -40,14 +40,14 @@ public sealed class NodeDiagnosticsPlugin : Plugin
         {
             NodeDiagnosticsSettings.Load(GetConfiguration());
             _settings = NodeDiagnosticsSettings.Default;
-            if (_system is null) return;
+            if (_system is not { } system) return;
 
             Unsubscribe();
             oldDispatcher = _dispatcher;
             _dispatcher = null;
             if (_settings.Enabled)
             {
-                _dispatcher = new NodeDiagnosticsDispatcher(_settings, () => _system);
+                _dispatcher = new NodeDiagnosticsDispatcher(_settings, () => system);
                 _dispatcher.Start();
                 Subscribe();
             }
@@ -71,7 +71,7 @@ public sealed class NodeDiagnosticsPlugin : Plugin
             }
             else
             {
-                _dispatcher = new NodeDiagnosticsDispatcher(_settings, () => _system);
+                _dispatcher = new NodeDiagnosticsDispatcher(_settings, () => system);
                 _dispatcher.Start();
                 Subscribe();
                 if (_settings.HasEventSinks && _settings.SendStartupDiagnosticEvent)
@@ -134,34 +134,43 @@ public sealed class NodeDiagnosticsPlugin : Plugin
         }
     }
 
+    private (NodeDiagnosticsDispatcher? Dispatcher, NodeDiagnosticsSettings Settings, NeoSystem? System) GetEventContext()
+    {
+        // Keep each callback on one configuration without holding the lock during formatting or I/O.
+        lock (_lifecycleLock) return (_dispatcher, _settings, _system);
+    }
+
     private void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
     {
-        if (_dispatcher is null) return;
+        var (dispatcher, settings, system) = GetEventContext();
+        if (dispatcher is null) return;
 
         var report = e.ExceptionObject is Exception exception
-            ? NodeDiagnosticsEvent.FromException("UnhandledException", exception, e.IsTerminating, _settings, _system)
-            : NodeDiagnosticsEvent.FromObject("UnhandledException", e.ExceptionObject, e.IsTerminating, _settings, _system);
+            ? NodeDiagnosticsEvent.FromException("UnhandledException", exception, e.IsTerminating, settings, system)
+            : NodeDiagnosticsEvent.FromObject("UnhandledException", e.ExceptionObject, e.IsTerminating, settings, system);
 
         if (e.IsTerminating)
-            _dispatcher.SendNow(report);
+            dispatcher.SendNow(report);
         else
-            _dispatcher.TryEnqueue(report);
+            dispatcher.TryEnqueue(report);
     }
 
     private void TaskScheduler_UnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
     {
-        if (_dispatcher is null) return;
+        var (dispatcher, settings, system) = GetEventContext();
+        if (dispatcher is null) return;
 
-        var report = NodeDiagnosticsEvent.FromException("UnobservedTaskException", e.Exception, false, _settings, _system);
+        var report = NodeDiagnosticsEvent.FromException("UnobservedTaskException", e.Exception, false, settings, system);
         // Observe only after the report is queued, so a dropped event keeps its normal process-wide path.
-        if (_dispatcher.TryEnqueue(report))
+        if (dispatcher.TryEnqueue(report))
             e.SetObserved();
     }
 
     internal void OnBlockCommitted(NeoSystem system, Block block)
     {
-        if (!ReferenceEquals(system, _system)) return;
-        _dispatcher?.RecordBlockPersisted(block.Index, system.HeaderCache.Last?.Index ?? block.Index);
+        var (dispatcher, _, currentSystem) = GetEventContext();
+        if (!ReferenceEquals(system, currentSystem)) return;
+        dispatcher?.RecordBlockPersisted(block.Index, system.HeaderCache.Last?.Index ?? block.Index);
     }
 
     private void Blockchain_Committed_Handler(NeoSystem system, Block block) =>
