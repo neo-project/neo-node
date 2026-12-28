@@ -152,6 +152,7 @@ public sealed class OracleService : Plugin
             DisposeProtocols();
             this.wallet = wallet;
             protocols["https"] = new OracleHttpsProtocol();
+            protocols["dns"] = new OracleDnsProtocol();
             protocols["neofs"] = new OracleNeoFSProtocol(wallet, oracles);
             status = OracleStatus.Running;
             timer = new Timer(OnTimer, null, RefreshIntervalMilliSeconds, Timeout.Infinite);
@@ -329,10 +330,10 @@ public sealed class OracleService : Plugin
 
         uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
 
-        (OracleResponseCode code, string data) = await ProcessUrlAsync(req.Url, cancellation);
+        (OracleResponseCode code, byte[] data, string logData, IOracleProtocol protocol) = await ProcessUrlAsync(req.Url, cancellation);
 
         PluginLogger?.Information("Process oracle request end: {OriginalTxid} <{Url}>, responseCode:{ResponseCode}, response:{Response}",
-            req.OriginalTxid, req.Url, code, data);
+            req.OriginalTxid, req.Url, code, logData);
 
         var oracleNodes = NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height);
         foreach (var (requestId, request) in NativeContract.Oracle.GetRequestsByUrl(snapshot, req.Url))
@@ -343,7 +344,12 @@ public sealed class OracleService : Plugin
             {
                 try
                 {
-                    result = Filter(data, request.Filter);
+                    result = protocol.Filter(data, request.Filter);
+                    if (result.Length > OracleResponse.MaxResultSize)
+                    {
+                        responseCode = OracleResponseCode.ResponseTooLarge;
+                        result = Array.Empty<byte>();
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -367,7 +373,7 @@ public sealed class OracleService : Plugin
             }
 
             PluginLogger?.Information("Built response tx: {OriginalTxid}-({RequestId}) {ResponseTxHash}, responseCode:{ResponseCode}, result:{Result}, validUntilBlock:{ValidUntilBlock}, backupTx:{BackupTxHash}-{BackupValidUntilBlock}",
-                req.OriginalTxid, requestId, responseTx.Hash, responseCode, result.ToHexString(), responseTx.ValidUntilBlock, backupTx.Hash, backupTx.ValidUntilBlock);
+                req.OriginalTxid, requestId, responseTx.Hash, response.Code, result.ToHexString(), responseTx.ValidUntilBlock, backupTx.Hash, backupTx.ValidUntilBlock);
 
             var tasks = new List<Task>();
             ECPoint[] oraclePublicKeys = NativeContract.RoleManagement.GetDesignatedByRole(snapshot, Role.Oracle, height);
@@ -439,21 +445,21 @@ public sealed class OracleService : Plugin
         }
     }
 
-    private async Task<(OracleResponseCode, string)> ProcessUrlAsync(string url, CancellationToken cancellation)
+    private async Task<(OracleResponseCode Code, byte[] Data, string LogData, IOracleProtocol Protocol)> ProcessUrlAsync(string url, CancellationToken cancellation)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            return (OracleResponseCode.Error, $"Invalid url:<{url}>");
+            return (OracleResponseCode.Error, null, $"Invalid url:<{url}>", null);
         if (!protocols.TryGetValue(uri.Scheme, out IOracleProtocol protocol))
-            return (OracleResponseCode.ProtocolNotSupported, $"Invalid Protocol:<{url}>");
+            return (OracleResponseCode.ProtocolNotSupported, null, $"Invalid Protocol:<{url}>", null);
 
         using CancellationTokenSource ctsTimeout = new(OracleSettings.Default.MaxOracleTimeout);
         using CancellationTokenSource ctsLinked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, ctsTimeout.Token);
 
         try
         {
-            var result = await protocol.ProcessAsync(uri, ctsLinked.Token);
+            var (code, data, logData) = await protocol.ProcessBytesAsync(uri, ctsLinked.Token);
             cancellation.ThrowIfCancellationRequested();
-            return result;
+            return (code, data, logData, protocol);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -461,7 +467,7 @@ public sealed class OracleService : Plugin
         }
         catch (Exception ex)
         {
-            return (OracleResponseCode.Error, $"Request <{url}> Error:{ex.Message}");
+            return (OracleResponseCode.Error, null, $"Request <{url}> Error:{ex.Message}", null);
         }
     }
 

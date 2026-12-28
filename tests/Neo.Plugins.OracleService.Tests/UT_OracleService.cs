@@ -245,6 +245,115 @@ public class UT_OracleService
     }
 
     [TestMethod]
+    public async Task ProcessRequestAsync_FilterExceedingMaxResultSize_ReturnsResponseTooLarge()
+    {
+        using var snapshot = GetTestSnapshotCache();
+        using var oracle = new OracleService { _system = s_theNeoSystem };
+        oracle.protocols["https"] = new TrackingProtocol { ResponseBody = new string('a', OracleResponse.MaxResultSize) };
+
+        var nodes = new[]
+        {
+            s_walletAccount.GetKey().PublicKey,
+            new KeyPair(Enumerable.Repeat((byte)2, 32).ToArray()).PublicKey
+        }.OrderBy(p => p).ToArray();
+        uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
+        var roleKey = new KeyBuilder(NativeContract.RoleManagement.Id, (byte)Role.Oracle).AddBigEndian(height);
+        var roleNodes = new Neo.VM.Types.Array(nodes.Select(p => (Neo.VM.Types.StackItem)p.ToArray()));
+        snapshot.Add(roleKey, new StorageItem(BinarySerializer.Serialize(roleNodes, ExecutionEngineLimits.Default)));
+
+        // Wrapping the max-size JSON string with quotes in "$" exceeds MaxResultSize.
+        const string url = "https://example.invalid/oversized-filtered";
+        oracle.protocols["https"] = new TrackingProtocol { ResponseBody = $"\"{new string('a', OracleResponse.MaxResultSize - 2)}\"" };
+        snapshot.Add(NativeContract.Ledger.CreateStorageKey(11, UInt256.Zero), new(new TransactionState
+        {
+            BlockIndex = 1,
+            Transaction = new() { Signers = [], Attributes = [], ValidUntilBlock = 1, Witnesses = [] }
+        }));
+
+        var request = new OracleRequest
+        {
+            OriginalTxid = UInt256.Zero,
+            GasForResponse = 100_000_000,
+            Url = url,
+            Filter = "$",
+            CallbackContract = UInt160.Zero,
+            CallbackMethod = "callback",
+            UserData = []
+        };
+        snapshot.Add(new KeyBuilder(NativeContract.Oracle.Id, 7).AddBigEndian(1UL), new StorageItem(request));
+        snapshot.Add(new KeyBuilder(NativeContract.Oracle.Id, 6).Add(Crypto.Hash160(url.ToStrictUtf8Bytes())),
+            new StorageItem(BinarySerializer.Serialize(new Neo.VM.Types.Array { 1 }, ExecutionEngineLimits.Default)));
+
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(OracleService).GetField("wallet", flags)!.SetValue(oracle, s_wallet);
+        var processRequest = typeof(OracleService).GetMethod("ProcessRequestAsync", flags)!;
+        await (Task)processRequest.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
+
+        var pendingQueue = (IDictionary)typeof(OracleService).GetField("pendingQueue", flags)!.GetValue(oracle)!;
+        Assert.IsTrue(pendingQueue.Contains(1UL));
+        var taskObj = pendingQueue[1UL]!;
+        var tx = (Transaction)taskObj.GetType().GetField("Tx")!.GetValue(taskObj)!;
+        var attr = tx.GetAttribute<OracleResponse>();
+        Assert.IsNotNull(attr);
+        Assert.AreEqual(OracleResponseCode.ResponseTooLarge, attr.Code);
+        Assert.AreEqual(0, attr.Result.Length);
+    }
+
+    [TestMethod]
+    public async Task ProcessRequestAsync_DnsProtocolUsesRawBytesAndEnforcesMaxResultSize()
+    {
+        using var snapshot = GetTestSnapshotCache();
+        using var oracle = new OracleService { _system = s_theNeoSystem };
+        byte[] rawPayload = [0x30, 0x01, 0x02];
+        oracle.protocols["dns"] = new RawBytesProtocol { ResponseBytes = rawPayload };
+
+        var nodes = new[]
+        {
+            s_walletAccount.GetKey().PublicKey,
+            new KeyPair(Enumerable.Repeat((byte)2, 32).ToArray()).PublicKey
+        }.OrderBy(p => p).ToArray();
+        uint height = NativeContract.Ledger.CurrentIndex(snapshot) + 1;
+        var roleKey = new KeyBuilder(NativeContract.RoleManagement.Id, (byte)Role.Oracle).AddBigEndian(height);
+        var roleNodes = new Neo.VM.Types.Array(nodes.Select(p => (Neo.VM.Types.StackItem)p.ToArray()));
+        snapshot.Add(roleKey, new StorageItem(BinarySerializer.Serialize(roleNodes, ExecutionEngineLimits.Default)));
+
+        const string url = "dns://cloudflare-dns.com/example.com?TYPE=A";
+        snapshot.Add(NativeContract.Ledger.CreateStorageKey(11, UInt256.Zero), new(new TransactionState
+        {
+            BlockIndex = 1,
+            Transaction = new() { Signers = [], Attributes = [], ValidUntilBlock = 1, Witnesses = [] }
+        }));
+
+        var request = new OracleRequest
+        {
+            OriginalTxid = UInt256.Zero,
+            GasForResponse = 100_000_000,
+            Url = url,
+            Filter = "",
+            CallbackContract = UInt160.Zero,
+            CallbackMethod = "callback",
+            UserData = []
+        };
+        snapshot.Add(new KeyBuilder(NativeContract.Oracle.Id, 7).AddBigEndian(1UL), new StorageItem(request));
+        snapshot.Add(new KeyBuilder(NativeContract.Oracle.Id, 6).Add(Crypto.Hash160(url.ToStrictUtf8Bytes())),
+            new StorageItem(BinarySerializer.Serialize(new Neo.VM.Types.Array { 1 }, ExecutionEngineLimits.Default)));
+
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(OracleService).GetField("wallet", flags)!.SetValue(oracle, s_wallet);
+        var processRequest = typeof(OracleService).GetMethod("ProcessRequestAsync", flags)!;
+        await (Task)processRequest.Invoke(oracle, [snapshot, request, CancellationToken.None])!;
+
+        var pendingQueue = (IDictionary)typeof(OracleService).GetField("pendingQueue", flags)!.GetValue(oracle)!;
+        Assert.IsTrue(pendingQueue.Contains(1UL));
+        var taskObj = pendingQueue[1UL]!;
+        var tx = (Transaction)taskObj.GetType().GetField("Tx")!.GetValue(taskObj)!;
+        var attr = tx.GetAttribute<OracleResponse>();
+        Assert.IsNotNull(attr);
+        Assert.AreEqual(OracleResponseCode.Success, attr.Code);
+        CollectionAssert.AreEqual(rawPayload, attr.Result.ToArray());
+    }
+
+    [TestMethod]
     public void TestCreateOracleResponseTx()
     {
         var snapshotCache = TestBlockchain.GetTestSnapshotCache();
@@ -620,15 +729,37 @@ public class UT_OracleService
         using var oracle = new OracleService();
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var processUrl = typeof(OracleService).GetMethod("ProcessUrlAsync", flags)!;
-        var (badUriCode, _) = await (Task<(OracleResponseCode, string)>)processUrl.Invoke(oracle, ["://bad", CancellationToken.None])!;
+        var (badUriCode, _, _, _) = await (Task<(OracleResponseCode, byte[], string, IOracleProtocol)>)processUrl.Invoke(oracle, ["://bad", CancellationToken.None])!;
         Assert.AreEqual(OracleResponseCode.Error, badUriCode);
-        var (badProtoCode, _) = await (Task<(OracleResponseCode, string)>)processUrl.Invoke(oracle, ["ftp://example.invalid/data", CancellationToken.None])!;
+        var (badProtoCode, _, _, _) = await (Task<(OracleResponseCode, byte[], string, IOracleProtocol)>)processUrl.Invoke(oracle, ["ftp://example.invalid/data", CancellationToken.None])!;
         Assert.AreEqual(OracleResponseCode.ProtocolNotSupported, badProtoCode);
     }
 
     private static void StopOracle(OracleService oracle)
     {
         oracle.OnStop();
+    }
+
+    private sealed class RawBytesProtocol : IOracleProtocol
+    {
+        public byte[] ResponseBytes { get; init; } = [];
+
+        public void Configure()
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+
+        public Task<(OracleResponseCode, string)> ProcessAsync(Uri uri, CancellationToken cancellation)
+            => throw new NotSupportedException();
+
+        public Task<(OracleResponseCode Code, byte[] Data, string LogData)> ProcessBytesAsync(Uri uri, CancellationToken cancellation)
+            => Task.FromResult((OracleResponseCode.Success, ResponseBytes, $"<stackitem:{ResponseBytes.Length} bytes>"));
+
+        public byte[] Filter(byte[] data, string filterArgs)
+            => string.IsNullOrEmpty(filterArgs) ? data : throw new InvalidOperationException("Filter not supported.");
     }
 
     private sealed class TrackingProtocol : IOracleProtocol
