@@ -800,6 +800,22 @@ public class UT_OracleDnsProtocol
     }
 
     [TestMethod]
+    public async Task TestPtrType()
+    {
+        List<byte> rdata = [];
+        EncodeDnsName(rdata, "host.example.com");
+        var (code, payload) = await QueryAsync("dns:1.0.0.127.in-addr.arpa?TYPE=PTR",
+            BuildDnsResponse("1.0.0.127.in-addr.arpa", 12, 60, [.. rdata]));
+        Assert.AreEqual(OracleResponseCode.Success, code);
+        var (name, type, answers) = ParseEnvelope(payload);
+        Assert.AreEqual("1.0.0.127.in-addr.arpa", name);
+        Assert.AreEqual("PTR", type);
+        var answer = ParseAnswer(answers[0]);
+        Assert.AreEqual("PTR", answer[1].GetString());
+        Assert.AreEqual(Convert.ToBase64String(rdata.ToArray()), answer[3].GetString());
+    }
+
+    [TestMethod]
     [DataRow("03616263")] // Missing root label
     [DataRow("C00C00")]   // Extra data after the name
     [DataRow("C0")]       // Incomplete pointer

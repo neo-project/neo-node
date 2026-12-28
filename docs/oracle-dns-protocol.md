@@ -87,7 +87,7 @@ Notes:
 public static void RequestAppleDkim()
 {
     const string url = "dns://cloudflare-dns.com/1alhai._domainkey.icloud.com?TYPE=TXT";
-    Oracle.Request(url, "", nameof(OnOracleCallback), Runtime.CallingScriptHash, 5_00000000);
+    Oracle.Request(url, "", "onOracleCallback", Runtime.CallingScriptHash, 5_00000000);
 }
 
 public static void OnOracleCallback(string url, byte[] userData, int code, byte[] result)
