@@ -402,6 +402,50 @@ public class UT_NodeDiagnosticsDispatcher
     }
 
     [TestMethod]
+    public async Task StallAlerts_SendConcurrently()
+    {
+        var secondSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new AsyncPerEndpointHttpMessageHandler(async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/slow")
+            {
+                await secondSent.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+
+            secondSent.TrySetResult();
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        });
+        using var client = new HttpClient(handler);
+        var settings = NodeDiagnosticsSettings.Create(
+            sinks:
+            [
+                new NodeDiagnosticsSinkSettings(
+                    "slow",
+                    NodeDiagnosticsSinkKind.ErrorCollector,
+                    NodeDiagnosticsProvider.CustomWebhook,
+                    new Uri("https://slow.example/slow")),
+                new NodeDiagnosticsSinkSettings(
+                    "fast",
+                    NodeDiagnosticsSinkKind.Notification,
+                    NodeDiagnosticsProvider.CustomWebhook,
+                    new Uri("https://fast.example/ok"))
+            ],
+            consensusStallThresholdSeconds: 60,
+            maxRetries: 0);
+        using var dispatcher = new NodeDiagnosticsDispatcher(settings, client);
+        var now = DateTimeOffset.UtcNow;
+        dispatcher.RecordBlockPersisted(100, now - TimeSpan.FromSeconds(121));
+
+        var sent = await dispatcher.SendConsensusStallIfNeededAsync(now, CancellationToken.None);
+
+        Assert.IsFalse(sent);
+        Assert.IsTrue(secondSent.Task.IsCompletedSuccessfully);
+        Assert.AreEqual(1, handler.CountFor("/ok"));
+        Assert.AreEqual(1, handler.CountFor("/slow"));
+    }
+
+    [TestMethod]
     public async Task SendEventsAsync_SkipsEventsBelowSinkSeverity()
     {
         var handler = new TestHttpMessageHandler();

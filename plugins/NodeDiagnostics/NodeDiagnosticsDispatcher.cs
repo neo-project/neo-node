@@ -144,17 +144,15 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
         if (pendingSinks.Length == 0) return false;
 
         // Track delivery per sink so retrying a failing sink does not re-alert healthy sinks for the same height.
-        var allSucceeded = true;
-        foreach (var (sinkIndex, sink) in pendingSinks)
+        var results = await Task.WhenAll(pendingSinks.Select(async entry =>
         {
-            var sent = await SendToSinkAsync(sink, events, cancellationToken).ConfigureAwait(false);
+            var sent = await SendToSinkAsync(entry.Sink, events, cancellationToken).ConfigureAwait(false);
             if (sent)
-                MarkConsensusStallReported(blockHeight, sinkIndex);
-            else
-                allSucceeded = false;
-        }
+                MarkConsensusStallReported(blockHeight, entry.Index);
+            return sent;
+        })).ConfigureAwait(false);
 
-        return allSucceeded;
+        return results.All(static sent => sent);
     }
 
     internal async Task<bool> SendEventsAsync(IReadOnlyList<NodeDiagnosticsEvent> events, CancellationToken cancellationToken)
