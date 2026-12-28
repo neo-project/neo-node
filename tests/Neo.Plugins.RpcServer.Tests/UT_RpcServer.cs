@@ -124,6 +124,51 @@ public partial class UT_RpcServer
         Assert.IsFalse(result);
     }
 
+    [TestMethod]
+    public async Task TestWalletMethodRequiresConfiguredAuthentication()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Origin = "https://attacker.example";
+        var request = new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "dumpprivkey",
+            ["params"] = new JArray()
+        };
+
+        var response = await _rpcServer.ProcessRequestAsync(context, request);
+
+        Assert.IsNotNull(response);
+        Assert.IsNull(response["result"]);
+        Assert.AreEqual(RpcError.AccessDenied.Code, response["error"]["code"].AsNumber());
+    }
+
+    [TestMethod]
+    public async Task TestWalletMethodAllowsValidCredentials()
+    {
+        using var rpcServer = new RpcServer(_neoSystem, _rpcServerSettings with
+        {
+            RpcUser = "testuser",
+            RpcPass = "testpass"
+        });
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("testuser:testpass"));
+        var request = new JObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "closewallet",
+            ["params"] = new JArray()
+        };
+
+        var response = await rpcServer.ProcessRequestAsync(context, request);
+
+        Assert.IsNotNull(response);
+        Assert.IsNull(response["error"]);
+        Assert.IsTrue(response["result"].AsBoolean());
+    }
+
     // Helper to simulate processing a raw POST request
     private async Task<JToken> SimulatePostRequest(string requestBody)
     {

@@ -54,7 +54,7 @@ partial class RpcServer
     /// <code>{"jsonrpc": "2.0", "id": 1, "result": true}</code>
     /// </summary>
     /// <returns>Returns true if the wallet was successfully closed.</returns>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken CloseWallet()
     {
         wallet = null;
@@ -73,7 +73,7 @@ partial class RpcServer
     /// <param name="address">The address(UInt160 or Base58Check address) to export the private key for.</param>
     /// <returns>The exported private key as a string.</returns>
     /// <exception cref="RpcException">Thrown when no wallet is open or the address is invalid.</exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken DumpPrivKey(Address address)
     {
         return CheckWallet().GetAccount(address.ScriptHash)
@@ -92,7 +92,7 @@ partial class RpcServer
     /// </summary>
     /// <returns>The newly created address as a string.</returns>
     /// <exception cref="RpcException">Thrown when no wallet is open.</exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken GetNewAddress()
     {
         var wallet = CheckWallet();
@@ -120,7 +120,7 @@ partial class RpcServer
     /// <param name="assetId">The asset contract hash as an <see cref="UInt160"/>.</param>
     /// <returns>A JSON object containing the balance of the specified asset.</returns>
     /// <exception cref="RpcException">Thrown when no wallet is open or the asset ID is invalid.</exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken GetWalletBalance(UInt160 assetId)
     {
         var balance = CheckWallet().GetAvailable(system.StoreView, assetId).Value;
@@ -138,7 +138,7 @@ partial class RpcServer
     /// </summary>
     /// <returns>The amount of unclaimed GAS(an integer number in string).</returns>
     /// <exception cref="RpcException">Thrown when no wallet is open.</exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken GetWalletUnclaimedGas()
     {
         var wallet = CheckWallet();
@@ -170,7 +170,7 @@ partial class RpcServer
     /// <param name="privkey">The WIF-encoded private key to import.</param>
     /// <returns>A JSON object containing information about the imported account.</returns>
     /// <exception cref="RpcException">Thrown when no wallet is open or the private key is invalid.</exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken ImportPrivKey(string privkey)
     {
         var wallet = CheckWallet();
@@ -219,7 +219,7 @@ partial class RpcServer
     /// </summary>
     /// <returns>An array of JSON objects, each containing information about an address in the wallet.</returns>
     /// <exception cref="RpcException">Thrown when no wallet is open.</exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken ListAddress()
     {
         return CheckWallet().GetAccounts().Select(p =>
@@ -247,7 +247,7 @@ partial class RpcServer
     /// <exception cref="RpcException">
     /// Thrown when the wallet file is not found, the wallet is not supported, or the password is invalid.
     /// </exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken OpenWallet(string path, string password)
     {
         File.Exists(path).True_Or(RpcError.WalletNotFound);
@@ -296,7 +296,7 @@ partial class RpcServer
     /// <param name="message">The message to sign.</param>
     /// <param name="avoidSignatureReplay">Whether to sign with replay-avoid mode.</param>
     /// <returns>A JSON object that contains payload metadata and signatures.</returns>
-    [RpcMethod(Name = "signmsg")]
+    [RpcMethod(Name = "signmsg", RequiresAuthentication = true)]
     protected internal virtual JToken SignMsg(string message, bool avoidSignatureReplay = false)
     {
         var wallet = CheckWallet();
@@ -441,7 +441,7 @@ partial class RpcServer
     /// <param name="signers">Optional signers for the transaction.</param>
     private void ProcessInvokeWithWallet(JObject result, byte[] script, Signer[]? signers = null)
     {
-        if (wallet == null || signers == null || signers.Length == 0) return;
+        if (string.IsNullOrEmpty(settings.RpcUser) || wallet == null || signers == null || signers.Length == 0) return;
 
         var sender = signers[0].Account;
         Transaction tx;
@@ -517,7 +517,7 @@ partial class RpcServer
     /// <returns>The verbose transaction if all signatures are available, or the
     /// incomplete signature context otherwise.</returns>
     /// <exception cref="RpcException">Thrown when no wallet is open, parameters are invalid, or there are insufficient funds.</exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken SendFrom(UInt160 assetId, Address from, Address to, string amount, Address[]? signers = null)
     {
         var wallet = CheckWallet();
@@ -611,7 +611,7 @@ partial class RpcServer
     /// - There are insufficient funds for the transfer.
     /// - The network fee exceeds the maximum allowed fee.
     /// </exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken SendMany(JArray _params)
     {
         var wallet = CheckWallet();
@@ -703,7 +703,7 @@ partial class RpcServer
     /// <returns>The verbose transaction if all signatures are available, or the
     /// incomplete signature context otherwise.</returns>
     /// <exception cref="RpcException">Thrown when no wallet is open, parameters are invalid, or there are insufficient funds.</exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken SendToAddress(UInt160 assetId, Address to, string amount)
     {
         var wallet = CheckWallet();
@@ -764,7 +764,7 @@ partial class RpcServer
     /// context does not match the current network, or the wallet does not contain any matching
     /// private key for the given context.
     /// </exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken Sign(JObject contextJson)
     {
         var wallet = CheckWallet();
@@ -834,7 +834,7 @@ partial class RpcServer
     /// <exception cref="RpcException">
     /// Thrown when no wallet is open, the transaction is already confirmed, or there are insufficient funds for the cancellation fee.
     /// </exception>
-    [RpcMethod]
+    [RpcMethod(RequiresAuthentication = true)]
     protected internal virtual JToken CancelTransaction(UInt256 txid, Address[] signers, string? extraFee = null)
     {
         var wallet = CheckWallet();

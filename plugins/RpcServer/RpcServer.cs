@@ -39,7 +39,7 @@ public partial class RpcServer : IDisposable
 
     internal record struct RpcParameter(string Name, Type Type, bool Required, object? DefaultValue);
 
-    private record struct RpcMethod(Delegate Delegate, RpcParameter[] Parameters);
+    private record struct RpcMethod(Delegate Delegate, RpcParameter[] Parameters, bool RequiresAuthentication);
 
     private readonly Dictionary<string, RpcMethod> _methods = new();
 
@@ -328,11 +328,14 @@ public partial class RpcServer : IDisposable
 
         var jsonParameters = (JArray)@params;
         var response = CreateResponse(request["id"]);
+        var methodFound = _methods.TryGetValue(method, out var rpcMethod);
         try
         {
-            (CheckAuth(context) && !settings.DisabledMethods.Contains(method)).True_Or(RpcError.AccessDenied);
+            (CheckAuth(context)
+                && (!methodFound || !rpcMethod.RequiresAuthentication || !string.IsNullOrEmpty(settings.RpcUser))
+                && !settings.DisabledMethods.Contains(method)).True_Or(RpcError.AccessDenied);
 
-            if (_methods.TryGetValue(method, out var rpcMethod))
+            if (methodFound)
             {
                 response["result"] = ProcessParamsMethod(jsonParameters, rpcMethod) switch
                 {
@@ -412,7 +415,8 @@ public partial class RpcServer : IDisposable
 
             _methods[name] = new RpcMethod(
                 Delegate.CreateDelegate(delegateType, handler, method),
-                method.GetParameters().Select(AsRpcParameter).ToArray()
+                method.GetParameters().Select(AsRpcParameter).ToArray(),
+                rpcMethod.RequiresAuthentication
             );
         }
     }

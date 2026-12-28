@@ -29,4 +29,6 @@ namespace Neo.Plugins.RpcServer;
 public class RpcMethodAttribute : Attribute
 {
     public string Name { get; set; } = string.Empty;
+
+    public bool RequiresAuthentication { get; set; }
 }

@@ -67,6 +67,7 @@ public partial class UT_RpcServer
     [TestMethod]
     public void TestInvokeFunction()
     {
+        _rpcServer.UpdateSettings(_rpcServerSettings with { RpcUser = "testuser", RpcPass = "testpass" });
         _rpcServer.wallet = _wallet;
         var resp = (JObject)_rpcServer.InvokeFunction(s_neoHash, "totalSupply", [], validatorSigner.AsParameter<SignersAndWitnesses>(), true);
         Assert.AreEqual(8, resp.Count);
@@ -123,6 +124,23 @@ public partial class UT_RpcServer
         Assert.AreEqual(notifications[1]["contract"].AsString(), s_gasHash);
         Assert.AreEqual("50000000", notifications[1]["state"]["value"][2]["value"]);
 
+        _rpcServer.wallet = null;
+    }
+
+    [TestMethod]
+    public void TestInvokeFunctionWithoutAuthenticationDoesNotUseWallet()
+    {
+        _rpcServer.wallet = _wallet;
+
+        var resp = (JObject)_rpcServer.InvokeFunction(
+            s_neoHash,
+            "totalSupply",
+            [],
+            validatorSigner.AsParameter<SignersAndWitnesses>());
+
+        Assert.AreEqual(nameof(VMState.HALT), resp["state"]);
+        Assert.IsFalse(resp.ContainsProperty("tx"));
+        Assert.IsFalse(resp.ContainsProperty("pendingsignature"));
         _rpcServer.wallet = null;
     }
 
