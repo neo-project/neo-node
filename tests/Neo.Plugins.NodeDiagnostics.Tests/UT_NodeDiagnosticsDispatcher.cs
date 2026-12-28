@@ -296,6 +296,7 @@ public class UT_NodeDiagnosticsDispatcher
         var now = DateTimeOffset.UtcNow;
         dispatcher.RecordBlockPersisted(100, now - TimeSpan.FromSeconds(121), headerHeight: 110);
         dispatcher.RecordBlockPersisted(100, now.AddSeconds(-2), headerHeight: 120);
+        dispatcher.RecordBlockPersisted(100, now.AddSeconds(-1), headerHeight: 110);
         dispatcher.RecordBlockPersisted(99, now.AddSeconds(-1), headerHeight: 119);
 
         var sent = await dispatcher.SendConsensusStallIfNeededAsync(now, CancellationToken.None);

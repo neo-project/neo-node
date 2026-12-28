@@ -410,9 +410,15 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
             if (_lastObservedBlockHeight is uint previous && blockHeight < previous) return;
 
             if (headerHeight is not null)
-                _lastObservedHeaderHeight = headerHeight;
+            {
+                var effectiveHeaderHeight = Math.Max(headerHeight.Value, blockHeight);
+                if (_lastObservedHeaderHeight is null || effectiveHeaderHeight > _lastObservedHeaderHeight.Value)
+                    _lastObservedHeaderHeight = effectiveHeaderHeight;
+            }
             else if (_lastObservedHeaderHeight is not null && _lastObservedHeaderHeight.Value < blockHeight)
+            {
                 _lastObservedHeaderHeight = blockHeight;
+            }
 
             if (_lastObservedBlockHeight == blockHeight) return;
             _lastObservedBlockHeight = blockHeight;
