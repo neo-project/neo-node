@@ -41,6 +41,8 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     private uint? _lastReportedConsensusStallHeight;
     private readonly HashSet<int> _reportedConsensusStallSinkIndices = [];
 
+    internal System.TimeProvider HeartbeatTimeProvider { get; init; } = System.TimeProvider.System;
+
     public NodeDiagnosticsDispatcher(NodeDiagnosticsSettings settings, Func<NeoSystem?> systemProvider)
         : this(settings, systemProvider, new HttpClient(), disposeClient: true) { }
 
@@ -493,13 +495,12 @@ internal sealed class NodeDiagnosticsDispatcher : IDisposable
     {
         try
         {
-            // A fixed wall-clock schedule keeps the ping period independent of slow sinks and retries.
-            await SendHeartbeatAsync(_shutdown.Token).ConfigureAwait(false);
-            using var timer = new PeriodicTimer(_settings.HeartbeatInterval);
-            while (await timer.WaitForNextTickAsync(_shutdown.Token).ConfigureAwait(false))
+            // Start the interval before the first send so a slow response does not delay the next tick.
+            using var timer = new PeriodicTimer(_settings.HeartbeatInterval, HeartbeatTimeProvider);
+            do
             {
                 await SendHeartbeatAsync(_shutdown.Token).ConfigureAwait(false);
-            }
+            } while (await timer.WaitForNextTickAsync(_shutdown.Token).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
         {

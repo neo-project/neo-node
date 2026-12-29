@@ -185,6 +185,39 @@ public class UT_NodeDiagnosticsDispatcher
     }
 
     [TestMethod]
+    public async Task Heartbeat_KeepsTickDuringFirstSend()
+    {
+        var clock = new ManualHeartbeatClock();
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new AsyncPerEndpointHttpMessageHandler(async (_, token) =>
+        {
+            if (firstStarted.TrySetResult())
+                await finishFirst.Task.WaitAsync(token);
+            else
+                secondStarted.TrySetResult();
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        });
+        using var client = new HttpClient(handler);
+        var settings = NodeDiagnosticsSettings.Create(sinks:
+        [
+            new NodeDiagnosticsSinkSettings("status", NodeDiagnosticsSinkKind.StatusMonitor,
+                NodeDiagnosticsProvider.BetterStackHeartbeat, new Uri("https://monitor.example/heartbeat"))
+        ], requestTimeoutMilliseconds: 10000);
+        using var dispatcher = new NodeDiagnosticsDispatcher(settings, client) { HeartbeatTimeProvider = clock };
+
+        dispatcher.Start();
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsNotNull(clock.Tick);
+        clock.Tick();
+        Assert.IsFalse(secondStarted.Task.IsCompleted);
+
+        finishFirst.SetResult();
+        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
     public async Task SendHeartbeatAsync_UsesConfiguredHeartbeatSink()
     {
         var handler = new TestHttpMessageHandler();
@@ -754,6 +787,17 @@ public class UT_NodeDiagnosticsDispatcher
         Assert.AreEqual(100u, item.GetProperty("blockHeight").GetUInt32());
         Assert.AreEqual(120u, item.GetProperty("headerHeight").GetUInt32());
         Assert.IsGreaterThanOrEqualTo(5, item.GetProperty("secondsSinceLastBlockAdvance").GetInt32());
+    }
+
+    private sealed class ManualHeartbeatClock : System.TimeProvider
+    {
+        public Action Tick { get; private set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        {
+            Tick = () => callback(state);
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
     }
 
     private sealed class TestHttpMessageHandler : HttpMessageHandler
