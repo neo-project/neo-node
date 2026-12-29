@@ -32,7 +32,7 @@ public sealed class LogStorageStore : IDisposable
     private static readonly byte Prefix_Engine_Transaction = 0x19;      // TxHash -> Engine_GUID_List
     private static readonly byte Prefix_Block = 0x20;                   // BlockHash, Trigger -> NotifyLog_GUID_List
     private static readonly byte Prefix_Notify = 0x21;                  // NotifyLog_GUID -> ScriptHash, EventName, StackItem_GUID_List
-    private static readonly byte Prefix_Contract = 0x22;                // ScriptHash, TimeStamp, EventIterIndex -> txHash, Trigger, NotifyLog_GUID
+    private static readonly byte Prefix_Contract = 0x22;                // ScriptHash, TimeStamp, EventIterIndex -> ContractLogState
     private static readonly byte Prefix_Execution = 0x23;               // Execution_GUID -> Data, StackItem_GUID_List
     private static readonly byte Prefix_Execution_Block = 0x24;         // BlockHash, Trigger -> Execution_GUID
     private static readonly byte Prefix_Execution_Transaction = 0x25;   // TxHash -> Execution_GUID

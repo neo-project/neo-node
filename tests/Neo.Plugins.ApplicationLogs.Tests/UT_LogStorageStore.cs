@@ -267,43 +267,75 @@ public class UT_LogStorageStore
     {
         using var store = new MemoryStore();
         using var snapshot = store.GetSnapshot();
-        using var lss = new LogStorageStore(snapshot);
 
-        var guid = Guid.NewGuid();
         var scriptHash = UInt160.Parse("0x0000000000000000000000000000000000000000");
         var timestamp = 100ul;
-        var index = 1u;
+        var notificationIndex = 1u;
+        using var lss = new LogStorageStore(snapshot);
 
-        var ok = lss.TryGetContractState(scriptHash, timestamp, index, out var actualState);
+        var ok = lss.TryGetContractState(scriptHash, timestamp, notificationIndex, out var actualState);
         Assert.IsFalse(ok);
         Assert.IsNull(actualState);
 
-        // random 32 bytes
-        var bytes = RandomNumberFactory.NextBytes(32);
+        var state = CreateContractState(scriptHash, UInt256.Zero, TriggerType.All, "Test");
 
-        // ContractLogState.Serialize
-        using var stream = new MemoryStream();
-        using var writer = new BinaryWriter(stream);
-        writer.Write(new UInt256(bytes));
-        writer.Write((byte)TriggerType.All);
-        writer.Write(scriptHash);
-        writer.WriteVarString("Test");
-        writer.Write(1u);
-        writer.WriteVarBytes(Guid.NewGuid().ToByteArray());
-        writer.Flush();
-
-        bytes = stream.ToArray();
-        var state = new ContractLogState();
-        var reader = new MemoryReader(bytes);
-        state.Deserialize(ref reader);
-
-        lss.PutContractState(scriptHash, timestamp, index, state);
+        lss.PutContractState(scriptHash, timestamp, notificationIndex, state);
         snapshot.Commit();
 
         using var snapshot2 = store.GetSnapshot();
         using var lss2 = new LogStorageStore(snapshot2);
-        ok = lss2.TryGetContractState(scriptHash, timestamp, index, out actualState);
+        ok = lss2.TryGetContractState(scriptHash, timestamp, notificationIndex, out actualState);
         Assert.IsTrue(ok);
         Assert.AreEqual(state, actualState);
+    }
+
+    [TestMethod]
+    public void Test_ContractStatesFromSameBlockExecutionsRemainDistinct()
+    {
+        using var store = new MemoryStore();
+        using var snapshot = store.GetSnapshot();
+
+        var scriptHash = UInt160.Zero;
+        var timestamp = 100ul;
+        var firstTransactionState = CreateContractState(scriptHash,
+            UInt256.Parse("0x0000000000000000000000000000000000000000000000000000000000000001"), TriggerType.Application, "FirstTransactionEvent");
+        var secondTransactionState = CreateContractState(scriptHash,
+            UInt256.Parse("0x0000000000000000000000000000000000000000000000000000000000000002"), TriggerType.Application, "SecondTransactionEvent");
+        var systemState = CreateContractState(scriptHash, UInt256.Zero, TriggerType.PostPersist, "SystemEvent");
+
+        using (var lss = new LogStorageStore(snapshot))
+        {
+            lss.PutContractState(scriptHash, timestamp, 0, firstTransactionState);
+            lss.PutContractState(scriptHash, timestamp, 1, secondTransactionState);
+            lss.PutContractState(scriptHash, timestamp, 2, systemState);
+        }
+        snapshot.Commit();
+
+        using var snapshot2 = store.GetSnapshot();
+        using var lss2 = new LogStorageStore(snapshot2);
+        var states = lss2.FindContractState(scriptHash, 1, 10).ToArray();
+
+        Assert.HasCount(3, states);
+        CollectionAssert.AreEqual(new[] { systemState, secondTransactionState, firstTransactionState }, states);
+        Assert.AreEqual(systemState, lss2.FindContractState(scriptHash, 1, 1).Single());
+        Assert.AreEqual(secondTransactionState, lss2.FindContractState(scriptHash, 2, 1).Single());
+        Assert.AreEqual(firstTransactionState, lss2.FindContractState(scriptHash, 3, 1).Single());
+    }
+
+    private static ContractLogState CreateContractState(UInt160 scriptHash, UInt256 transactionHash, TriggerType trigger, string eventName)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(transactionHash);
+        writer.Write((byte)trigger);
+        writer.Write(scriptHash);
+        writer.WriteVarString(eventName);
+        writer.Write(0u);
+        writer.Flush();
+
+        var state = new ContractLogState();
+        var reader = new MemoryReader(stream.ToArray());
+        state.Deserialize(ref reader);
+        return state;
     }
 }

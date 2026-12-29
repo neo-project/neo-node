@@ -172,11 +172,12 @@ public sealed class NeoStore : IDisposable
     {
         ArgumentNullException.ThrowIfNull(_blocklogsnapshot, nameof(_blocklogsnapshot));
 
+        uint iterIndex = 0;
         foreach (var appExecution in applicationExecutedList)
         {
             using var lss = new LogStorageStore(_blocklogsnapshot, block.Index);
             var exeStateId = PutExecutionLogBlock(lss, block, appExecution);
-            PutBlockAndTransactionLog(lss, block, appExecution, exeStateId);
+            PutBlockAndTransactionLog(lss, block, appExecution, exeStateId, ref iterIndex);
         }
     }
 
@@ -262,17 +263,17 @@ public sealed class NeoStore : IDisposable
         return null;
     }
 
-    private static void PutBlockAndTransactionLog(LogStorageStore logStore, Block block, Blockchain.ApplicationExecuted appExecution, Guid executionStateId)
+    private static void PutBlockAndTransactionLog(LogStorageStore logStore, Block block, Blockchain.ApplicationExecuted appExecution,
+        Guid executionStateId, ref uint iterIndex)
     {
         if (appExecution.Transaction != null)
             logStore.PutExecutionTransactionState(appExecution.Transaction.Hash, executionStateId); // For looking up execution log by transaction hash
 
         var lstNotifyLogIds = new List<Guid>();
-        for (uint i = 0; i < appExecution.Notifications.Length; i++)
+        foreach (var notifyItem in appExecution.Notifications)
         {
-            var notifyItem = appExecution.Notifications[i];
             var stackItemStateIds = CreateStackItemIdList(logStore, notifyItem); // Save notify stack items
-            logStore.PutContractState(notifyItem.ScriptHash, block.Timestamp, i, // save notifylog for the contracts
+            logStore.PutContractState(notifyItem.ScriptHash, block.Timestamp, iterIndex++,
                 ContractLogState.Create(appExecution, notifyItem, stackItemStateIds));
             lstNotifyLogIds.Add(logStore.PutNotifyState(NotifyLogState.Create(notifyItem, stackItemStateIds)));
         }
