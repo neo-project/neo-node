@@ -19,6 +19,7 @@ using Neo.SmartContract.Native;
 using Neo.VM;
 using Neo.VM.Types;
 using Neo.Wallets;
+using System.Globalization;
 using System.Numerics;
 using Array = Neo.VM.Types.Array;
 using Buffer = Neo.VM.Types.Buffer;
@@ -276,7 +277,7 @@ public static class Utility
             case StackItemType.ByteString:
                 return new ByteString(Convert.FromBase64String(obj["value"].AsString()));
             case StackItemType.Integer:
-                return BigInteger.Parse(obj["value"].AsString());
+                return BigInteger.Parse(obj["value"].AsString(), CultureInfo.InvariantCulture);
             case StackItemType.Array:
                 Array array = new();
                 foreach (var item in (JArray)obj["value"])

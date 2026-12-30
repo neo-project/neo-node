@@ -15,6 +15,7 @@ using Neo.Network.RPC.Models;
 using Neo.SmartContract;
 using Neo.VM;
 using Neo.VM.Types;
+using System.Globalization;
 using VMArray = Neo.VM.Types.Array;
 
 namespace Neo.Network.RPC.Tests;
@@ -142,6 +143,26 @@ public class UT_RpcModels
         // The serialization error reported by the node is kept as the item's value.
         Assert.AreEqual(StackItemType.ByteString, item[1].Type);
         Assert.AreEqual("error: Max size reached.", item[1].GetString());
+    }
+
+    [TestMethod()]
+    public void TestStackItemFromJsonUsesInvariantCulture()
+    {
+        var originalCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+            culture.NumberFormat.NegativeSign = "~";
+            CultureInfo.CurrentCulture = culture;
+
+            var json = new JObject { ["type"] = "Integer", ["value"] = "-42" };
+            var item = Utility.StackItemFromJson(json);
+            Assert.AreEqual(-42, (long)item.GetInteger());
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
     }
 
     [TestMethod()]
