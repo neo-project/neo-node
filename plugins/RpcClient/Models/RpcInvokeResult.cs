@@ -11,6 +11,7 @@
 
 using Neo.Extensions;
 using Neo.Json;
+using Neo.SmartContract.Iterators;
 using Neo.VM;
 using Neo.VM.Types;
 
@@ -44,6 +45,9 @@ public class RpcInvokeResult
         if (!string.IsNullOrEmpty(Exception))
             json["exception"] = Exception;
 
+        if (!string.IsNullOrEmpty(Session))
+            json["session"] = Session;
+
         // Report each item that cannot be serialized in place, so one bad item does not
         // hide the rest of the stack nor replace it with a misleading reason.
         var stack = new JArray();
@@ -51,7 +55,15 @@ public class RpcInvokeResult
         {
             try
             {
-                stack.Add(item.ToJson());
+                var entry = item.ToJson();
+                if (item is InteropInterface interop && interop.GetInterface<object>() is JObject descriptor &&
+                    descriptor["interface"] is JString name && name.GetString() == nameof(IIterator) &&
+                    descriptor["id"] is JString id)
+                {
+                    entry["interface"] = nameof(IIterator);
+                    entry["id"] = id.GetString();
+                }
+                stack.Add(entry);
             }
             catch (Exception ex)
             {

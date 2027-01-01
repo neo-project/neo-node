@@ -105,6 +105,72 @@ public class UT_RpcModels
         Assert.AreEqual(json.ToString(), item.ToJson().ToString());
     }
 
+    private static JObject CreateIteratorResult() => (JObject)JToken.Parse("""
+        {
+            "script": "", "state": "HALT", "gasconsumed": "0",
+            "session": "911b6d84-ae10-4da5-8eac-a3cbca8b8940",
+            "stack": [
+                { "type": "InteropInterface", "interface": "IIterator", "id": "ff2ccb25-6bd8-4737-97d7-fbd4201ff239" },
+                { "type": "Integer", "value": "42" }
+            ]
+        }
+        """);
+
+    [TestMethod()]
+    public void TestRpcInvokeResultPreservesSession()
+    {
+        var json = CreateIteratorResult();
+        var result = RpcInvokeResult.FromJson(json);
+        Assert.AreEqual(json["session"].GetString(), result.Session);
+
+        var restored = RpcInvokeResult.FromJson(result.ToJson());
+        Assert.AreEqual(result.Session, restored.Session);
+    }
+
+    [TestMethod()]
+    public void TestRpcInvokeResultPreservesIterator()
+    {
+        var json = CreateIteratorResult();
+        var result = RpcInvokeResult.FromJson(json);
+        var id = json["stack"][0]["id"].GetString();
+        Assert.AreEqual(id, result.Stack[0].GetIteratorId());
+
+        var serialized = result.ToJson();
+        var stack = RpcInvokeResult.FromJson(serialized).Stack;
+        Assert.HasCount(2, stack);
+        Assert.IsInstanceOfType<InteropInterface>(stack[0]);
+        Assert.IsInstanceOfType<Integer>(stack[1]);
+        Assert.AreEqual(42, (int)stack[1].GetInteger());
+        Assert.AreEqual(id, stack[0].GetIteratorId());
+        Assert.AreEqual("IIterator", serialized["stack"][0]["interface"]?.GetString());
+    }
+
+    [TestMethod()]
+    public void TestRpcInvokeResultOmitsMissingSession()
+    {
+        var result = RpcInvokeResult.FromJson((JObject)JToken.Parse("""
+            { "script": "", "state": "FAULT", "gasconsumed": "0", "exception": "failure", "stack": [] }
+            """));
+        Assert.IsNull(result.Session);
+        var json = result.ToJson();
+        Assert.IsFalse(json.ContainsProperty("session"));
+        Assert.AreEqual("FAULT", json["state"].GetString());
+        Assert.AreEqual("failure", json["exception"].GetString());
+
+        result.Session = "";
+        Assert.IsFalse(result.ToJson().ContainsProperty("session"));
+    }
+
+    [TestMethod()]
+    public void TestRpcInvokeResultPreservesOrdinaryInteropInterface()
+    {
+        var result = new RpcInvokeResult { Script = "", Stack = [new InteropInterface(new object())] };
+        var entry = (JObject)result.ToJson()["stack"][0];
+        Assert.AreEqual("InteropInterface", entry["type"].GetString());
+        Assert.IsFalse(entry.ContainsProperty("interface"));
+        Assert.IsFalse(entry.ContainsProperty("id"));
+    }
+
     [TestMethod()]
     public void TestRpcInvokeResultReportsUnserializableItem()
     {
