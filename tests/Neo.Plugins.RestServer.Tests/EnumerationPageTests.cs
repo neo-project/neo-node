@@ -9,6 +9,10 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Akka.Actor;
+using Neo.Ledger;
+using Neo.Network.P2P.Payloads;
+using Neo.Plugins.RestServer.Controllers.v1;
 using Neo.Plugins.RestServer.Exceptions;
 using Neo.Plugins.RestServer.Helpers;
 
@@ -17,6 +21,47 @@ namespace Neo.Plugins.RestServer.Tests;
 [TestClass]
 public class EnumerationPageTests
 {
+    [TestMethod]
+    public async Task GetBlocksIncludesGenesisOnShortAndFinalPages()
+    {
+        var settings = ProtocolSettings.Default with
+        {
+            StandbyCommittee = [Neo.Cryptography.ECC.ECCurve.Secp256r1.G],
+            ValidatorsCount = 1
+        };
+        using var system = new NeoSystem(settings);
+        var controller = new LedgerController(system);
+
+        static Block NextBlock(Block previous) => new()
+        {
+            Header = new Header
+            {
+                Index = previous.Index + 1,
+                PrevHash = previous.Hash,
+                MerkleRoot = UInt256.Zero,
+                Timestamp = previous.Timestamp + 1,
+                NextConsensus = previous.NextConsensus,
+                Witness = new Witness()
+            },
+            Transactions = []
+        };
+
+        static uint[] Heights(IActionResult result)
+        {
+            var page = Assert.IsInstanceOfType<OkObjectResult>(result);
+            return Assert.IsInstanceOfType<IEnumerable<Header>>(page.Value).Select(h => h.Index).ToArray();
+        }
+
+        Assert.AreSequenceEqual(new uint[] { 0 }, Heights(controller.GetBlocks()));
+        var first = NextBlock(system.GenesisBlock);
+        await system.Blockchain.Ask(new Blockchain.Import([first, NextBlock(first)], Verify: false));
+        Assert.AreSequenceEqual(new uint[] { 2, 1, 0 }, Heights(controller.GetBlocks()));
+        Assert.AreSequenceEqual(new uint[] { 2, 1 }, Heights(controller.GetBlocks(1, 2)));
+        Assert.AreSequenceEqual(new uint[] { 0 }, Heights(controller.GetBlocks(2, 2)));
+        Assert.IsInstanceOfType<NoContentResult>(controller.GetBlocks(3, 2));
+        Assert.IsInstanceOfType<NoContentResult>(controller.GetBlocks(2_147_483_649, 2));
+    }
+
     [TestMethod]
     public void GetOffset_AcceptsPagesWithinBudget()
     {

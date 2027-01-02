@@ -32,9 +32,11 @@ public class LedgerController : ControllerBase
 {
     private readonly NeoSystem _neoSystem;
 
-    public LedgerController()
+    public LedgerController() : this(RestServerPlugin.NeoSystem ?? throw new NodeNetworkException()) { }
+
+    internal LedgerController(NeoSystem neoSystem)
     {
-        _neoSystem = RestServerPlugin.NeoSystem ?? throw new NodeNetworkException();
+        _neoSystem = neoSystem;
     }
 
     #region Accounts
@@ -107,14 +109,13 @@ public class LedgerController : ControllerBase
     {
         if (skip < 1 || take < 1 || take > RestServerSettings.Current.MaxPageSize)
             throw new InvalidParameterRangeException();
-        //var start = (skip - 1) * take + startIndex;
-        //var end = start + take;
-        var start = NativeContract.Ledger.CurrentIndex(_neoSystem.StoreView) - (skip - 1) * take;
-        var end = start - take;
+        var height = NativeContract.Ledger.CurrentIndex(_neoSystem.StoreView);
+        var offset = (ulong)(skip - 1) * take;
+        var end = Math.Min(offset + take, (ulong)height + 1);
         var lstOfBlocks = new List<Header>();
-        for (var i = start; i > end; i--)
+        for (var i = offset; i < end; i++)
         {
-            var block = NativeContract.Ledger.GetBlock(_neoSystem.StoreView, i);
+            var block = NativeContract.Ledger.GetBlock(_neoSystem.StoreView, height - (uint)i);
             if (block == null)
                 break;
             lstOfBlocks.Add(block.Header);
