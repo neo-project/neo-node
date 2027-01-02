@@ -621,6 +621,38 @@ public class UT_OracleService
     }
 
     [TestMethod]
+    public async Task TimerFromStoppedRunDoesNotCleanUpAfterRestart()
+    {
+        ResetStore();
+        InitializeContract();
+        DesignateOracleRole();
+
+        using var oracle = new OracleService { _system = s_theNeoSystem };
+        var firstRun = oracle.Start(s_wallet);
+        var firstToken = oracle.cancelSource.Token;
+        oracle.OnStop();
+        await firstRun.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(firstToken.IsCancellationRequested);
+
+        var secondRun = oracle.Start(s_wallet);
+        try
+        {
+            Assert.AreEqual(OracleService.OracleStatus.Running, oracle.status);
+            oracle.finishedCache[1] = TimeProvider.Current.UtcNow.AddDays(-4);
+            await oracle.OnTimerAsync(firstToken);
+            Assert.IsTrue(oracle.finishedCache.ContainsKey(1));
+
+            await oracle.OnTimerAsync(oracle.cancelSource.Token);
+            Assert.IsFalse(oracle.finishedCache.ContainsKey(1));
+        }
+        finally
+        {
+            oracle.OnStop();
+            await secondRun.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [TestMethod]
     public void TestStartWhileStoppingDoesNotResetCurrentRun()
     {
         var oracle = new OracleService();
