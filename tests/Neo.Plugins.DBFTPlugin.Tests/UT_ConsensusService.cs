@@ -89,6 +89,29 @@ public class UT_ConsensusService : TestKit
     }
 
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(2)]
+    public void CommitSignerReceivesTransactionsInProposalOrder(int count)
+    {
+        var signer = new TestSigner();
+        using var context = new ConsensusContext(neoSystem, MockBlockchain.CreateDefaultSettings(), signer);
+        context.Reset(0);
+        var transactions = Enumerable.Range(0, count).Select(i => new Transaction
+        {
+            Nonce = (uint)i, Signers = [], Attributes = [], Witnesses = [], Script = new byte[] { (byte)OpCode.RET }
+        }).ToArray();
+        context.TransactionHashes = transactions.Select(tx => tx.Hash).ToArray();
+        context.Transactions = transactions.Reverse().ToDictionary(tx => tx.Hash);
+
+        Assert.IsNotNull(context.MakeCommit());
+        Assert.IsNotNull(signer.SignedBlock);
+        Assert.IsNotNull(signer.SignedBlock.Transactions);
+        Assert.AreSequenceEqual(context.TransactionHashes, signer.SignedBlock.Transactions.Select(tx => tx.Hash));
+        Assert.AreEqual(context.Block.Hash, signer.SignedBlock.Hash);
+        Assert.IsFalse(context.BlockSent);
+    }
+
+    [TestMethod]
     public void InvalidTransactionsRetainExistingEntriesAfterFullChangeView()
     {
         using var context = new ConsensusContext(neoSystem, MockBlockchain.CreateDefaultSettings(), testWallet);
@@ -1183,8 +1206,11 @@ public class UT_ConsensusService : TestKit
             };
         }
 
+        public Block SignedBlock { get; private set; }
+
         public ReadOnlyMemory<byte> SignBlock(Block block, ECPoint publicKey, uint network)
         {
+            SignedBlock = block;
             return SignatureBytes;
         }
     }
