@@ -64,6 +64,35 @@ public class UT_Nep11Balances
     }
 
     [TestMethod]
+    public void MintAndBurnOnlyQueryTheTokenHolder()
+    {
+        using var system = CreateSystem(out var contract);
+        using var database = new MemoryStore();
+        using var tracker = new Nep11Tracker(database, 1, true, system);
+
+        SetBalances(system, contract, (Alice, TokenA, 5));
+        PersistTransfers(system, tracker, contract, 1, (null, Alice, TokenA, 5));
+        CollectionAssert.AreEqual(new[] { "31=5" }, QueryBalances(system, tracker, Alice));
+
+        SetBalances(system, contract, (Alice, TokenA, 0));
+        PersistTransfers(system, tracker, contract, 2, (Alice, null, TokenA, 5));
+        Assert.IsFalse(database.Contains(BalanceKey(Alice, TokenA)));
+        Assert.IsFalse(database.Contains(BalanceKey(UInt160.Zero, TokenA)));
+    }
+
+    [TestMethod]
+    public void SelfTransferRetainsTheCurrentBalance()
+    {
+        using var system = CreateSystem(out var contract);
+        using var database = new MemoryStore();
+        using var tracker = new Nep11Tracker(database, 1, true, system);
+
+        SetBalances(system, contract, (Alice, TokenA, 5));
+        PersistTransfers(system, tracker, contract, 1, (Alice, Alice, TokenA, 1));
+        CollectionAssert.AreEqual(new[] { "31=5" }, QueryBalances(system, tracker, Alice));
+    }
+
+    [TestMethod]
     public void ZeroBalancesStoredByEarlierVersionsAreNotReturned()
     {
         using var system = CreateSystem(out _);
@@ -98,15 +127,17 @@ public class UT_Nep11Balances
     }
 
     private static void PersistTransfers(NeoSystem system, Nep11Tracker tracker, ContractState contract, uint height,
-        params (UInt160 from, UInt160 to, byte[] token, int amount)[] transfers)
+        params (UInt160? from, UInt160? to, byte[] token, int amount)[] transfers)
     {
         using var script = new ScriptBuilder();
         foreach (var (from, to, token, amount) in transfers)
         {
             script.EmitPush(token);
             script.EmitPush(amount);
-            script.EmitPush(to.ToArray());
-            script.EmitPush(from.ToArray());
+            if (to is null) script.Emit(OpCode.PUSHNULL);
+            else script.EmitPush(to.ToArray());
+            if (from is null) script.Emit(OpCode.PUSHNULL);
+            else script.EmitPush(from.ToArray());
             script.EmitPush(4);
             script.Emit(OpCode.PACK);
             script.EmitPush("Transfer");
