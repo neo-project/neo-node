@@ -296,43 +296,45 @@ public class TokensController : ControllerBase
         [FromQuery] int size = 5)
     {
         var offset = EnumerationPage.GetOffset(page, size, RestServerSettings.Current.MaxBalanceContracts);
-        var tokenList = NativeContract.ContractManagement.ListContracts(_neoSystem.StoreView);
-        var validContracts = tokenList
-            .Skip(offset)
-            .Take(size)
-            .Where(w => ContractHelper.IsNep17Supported(w) || ContractHelper.IsNep11Supported(w));
+        using var snapshot = _neoSystem.GetSnapshotCache();
+        var contracts = NativeContract.ContractManagement.ListContracts(snapshot).Skip(offset).Take(size);
         var listResults = new List<TokenBalanceModel>();
-        foreach (var contract in validContracts)
+        foreach (var contract in contracts)
         {
             try
             {
-                var token = new NEP17Token(_neoSystem, contract.Hash);
-                var balance = token.BalanceOf(addressOrScripthash).Value;
-                if (balance == 0)
-                    continue;
-                listResults.Add(new()
+                if (ContractHelper.IsNep17Supported(contract))
                 {
-                    Name = token.Name,
-                    ScriptHash = token.ScriptHash,
-                    Symbol = token.Symbol,
-                    Decimals = token.Decimals,
-                    Balance = balance,
-                    TotalSupply = token.TotalSupply().Value,
-                });
-
-                var nft = new NEP11Token(_neoSystem, contract.Hash);
-                balance = nft.BalanceOf(addressOrScripthash).Value;
-                if (balance == 0)
-                    continue;
-                listResults.Add(new()
+                    var token = new NEP17Token(_neoSystem, contract.Hash, snapshot);
+                    var balance = token.BalanceOf(addressOrScripthash).Value;
+                    if (balance == 0)
+                        continue;
+                    listResults.Add(new()
+                    {
+                        Name = token.Name,
+                        ScriptHash = token.ScriptHash,
+                        Symbol = token.Symbol,
+                        Decimals = token.Decimals,
+                        Balance = balance,
+                        TotalSupply = token.TotalSupply().Value,
+                    });
+                }
+                else if (ContractHelper.IsNep11Supported(contract))
                 {
-                    Name = nft.Name,
-                    ScriptHash = nft.ScriptHash,
-                    Symbol = nft.Symbol,
-                    Balance = balance,
-                    Decimals = nft.Decimals,
-                    TotalSupply = nft.TotalSupply().Value,
-                });
+                    var nft = new NEP11Token(_neoSystem, snapshot, contract.Hash);
+                    var balance = nft.BalanceOf(addressOrScripthash).Value;
+                    if (balance == 0)
+                        continue;
+                    listResults.Add(new()
+                    {
+                        Name = nft.Name,
+                        ScriptHash = nft.ScriptHash,
+                        Symbol = nft.Symbol,
+                        Balance = balance,
+                        Decimals = nft.Decimals,
+                        TotalSupply = nft.TotalSupply().Value,
+                    });
+                }
             }
             catch (NotSupportedException)
             {
