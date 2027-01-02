@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+  <CodeCoverage>
+    <ModulePaths>
+      <Exclude>
+        <ModulePath>.*\.tests?\.dll$</ModulePath>
+        <ModulePath>.*unittests?\.dll$</ModulePath>
+        <ModulePath>.*xunit.*\.dll$</ModulePath>
+        <ModulePath>.*mstest.*\.dll$</ModulePath>
+        <ModulePath>.*nunit.*\.dll$</ModulePath>
+        <ModulePath>.*microsoft\..*\.dll$</ModulePath>
+        <ModulePath>.*system\..*\.dll$</ModulePath>
+        <ModulePath>.*testhost.*\.dll$</ModulePath>
+      </Exclude>
+    </ModulePaths>
+    <Sources>
+      <Include>
+        <Source>.*\\(src|plugins)\\.*</Source>
+        <Source>.*/(src|plugins)/.*</Source>
+      </Include>
+      <Exclude>
+        <Source>.*\\obj\\.*</Source>
+        <Source>.*/obj/.*</Source>
+      </Exclude>
+    </Sources>
+    <IncludeTestAssembly>False</IncludeTestAssembly>
+    <UseVerifiableInstrumentation>True</UseVerifiableInstrumentation>
+  </CodeCoverage>
+</Configuration>
