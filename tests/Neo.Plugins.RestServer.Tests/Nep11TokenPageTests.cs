@@ -26,6 +26,33 @@ namespace Neo.Plugins.RestServer.Tests;
 public class Nep11TokenPageTests
 {
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(2)]
+    public void GetBalancesIncludesOnlyNonzeroNep11Balances(int balance)
+    {
+        using var system = CreateSystem(balance: balance);
+        var controller = CreateController(system);
+        var owner = UInt160.Zero;
+        var direct = (OkObjectResult)controller.GetNEP11(Asset, owner);
+        var expected = (TokenBalanceModel)direct.Value!;
+        Assert.AreEqual((System.Numerics.BigInteger)balance, expected.Balance);
+
+        var page = NativeContract.ContractManagement.ListContracts(system.StoreView)
+            .TakeWhile(c => c.Hash != Asset).Count() + 1;
+        var result = (OkObjectResult)controller.GetBalances(owner, page, size: 1);
+        var balances = (IReadOnlyList<TokenBalanceModel>)result.Value!;
+        if (balance == 0)
+        {
+            Assert.IsEmpty(balances);
+            return;
+        }
+        Assert.HasCount(1, balances);
+        Assert.AreEqual(Asset, balances[0].ScriptHash);
+        Assert.AreEqual(expected.Balance, balances[0].Balance);
+        Assert.AreEqual(expected.TotalSupply, balances[0].TotalSupply);
+    }
+
+    [TestMethod]
     public void StorageIteratorReturnsPagesWithoutOptionalProperties()
     {
         using var system = CreateSystem();
@@ -54,7 +81,7 @@ public class Nep11TokenPageTests
         ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
     };
 
-    private static NeoSystem CreateSystem(bool fault = false)
+    private static NeoSystem CreateSystem(bool fault = false, int balance = 0)
     {
         var settings = ProtocolSettings.Default with
         {
@@ -68,6 +95,13 @@ public class Nep11TokenPageTests
         script.Emit(OpCode.RET);
         var symbol = script.Length;
         script.EmitPush("NFT");
+        script.Emit(OpCode.RET);
+        var balanceOf = script.Length;
+        script.Emit(OpCode.INITSLOT, [0, 1]);
+        script.EmitPush(balance);
+        script.Emit(OpCode.RET);
+        var totalSupply = script.Length;
+        script.EmitPush(2);
         script.Emit(OpCode.RET);
         var tokens = script.Length;
         if (fault)
@@ -97,8 +131,8 @@ public class Nep11TokenPageTests
                         Method("decimals", 0, Integer),
                         Method("symbol", symbol, ContractParameterType.String),
                         Method("tokens", tokens, InteropInterface),
-                        Method("totalSupply", 0, Integer),
-                        Method("balanceOf", 0, Integer, Hash160),
+                        Method("totalSupply", totalSupply, Integer),
+                        Method("balanceOf", balanceOf, Integer, Hash160),
                         Method("tokensOf", 0, InteropInterface, Hash160),
                         Method("ownerOf", 0, Hash160, ByteArray),
                         Method("transfer", 0, ContractParameterType.Boolean, Hash160, ByteArray, Any)
