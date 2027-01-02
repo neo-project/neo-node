@@ -98,7 +98,11 @@ public class UT_ConsensusService : TestKit
         context.Reset(0);
         var transactions = Enumerable.Range(0, count).Select(i => new Transaction
         {
-            Nonce = (uint)i, Signers = [], Attributes = [], Witnesses = [], Script = new byte[] { (byte)OpCode.RET }
+            Nonce = (uint)i,
+            Signers = [],
+            Attributes = [],
+            Witnesses = [],
+            Script = new byte[] { (byte)OpCode.RET }
         }).ToArray();
         context.TransactionHashes = transactions.Select(tx => tx.Hash).ToArray();
         context.Transactions = transactions.Reverse().ToDictionary(tx => tx.Hash);
