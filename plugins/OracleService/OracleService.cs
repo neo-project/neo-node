@@ -155,9 +155,10 @@ public sealed class OracleService : Plugin
             protocols["dns"] = new OracleDnsProtocol();
             protocols["neofs"] = new OracleNeoFSProtocol(wallet, oracles);
             status = OracleStatus.Running;
-            timer = new Timer(OnTimer, null, RefreshIntervalMilliSeconds, Timeout.Infinite);
+            var cancellation = cancelSource.Token;
+            timer = new Timer(async _ => await OnTimerAsync(cancellation), null, RefreshIntervalMilliSeconds, Timeout.Infinite);
             ConsoleHelper.Info($"Oracle started");
-            processingTask = ProcessRequestsAsync(cancelSource.Token);
+            processingTask = ProcessRequestsAsync(cancellation);
             return processingTask;
         }
     }
@@ -218,9 +219,11 @@ public sealed class OracleService : Plugin
             OnStop();
     }
 
-    private async void OnTimer(object state)
+    internal async Task OnTimerAsync(CancellationToken cancellation)
     {
-        var cancellation = cancelSource.Token;
+        // A callback queued before stop can run after the next start.
+        if (cancellation.IsCancellationRequested) return;
+
         try
         {
             List<ulong> outOfDate = new();
@@ -243,11 +246,16 @@ public sealed class OracleService : Plugin
 
             await Task.WhenAll(tasks);
 
-            foreach (ulong requestId in outOfDate)
-                pendingQueue.TryRemove(requestId, out _);
-            foreach (var (key, value) in finishedCache)
-                if (TimeProvider.Current.UtcNow - value > TimeSpan.FromDays(3))
-                    finishedCache.TryRemove(key, out _);
+            lock (lifecycleLock)
+            {
+                if (cancellation.IsCancellationRequested) return;
+
+                foreach (ulong requestId in outOfDate)
+                    pendingQueue.TryRemove(requestId, out _);
+                foreach (var (key, value) in finishedCache)
+                    if (TimeProvider.Current.UtcNow - value > TimeSpan.FromDays(3))
+                        finishedCache.TryRemove(key, out _);
+            }
         }
         catch (Exception ex)
         {
@@ -255,8 +263,11 @@ public sealed class OracleService : Plugin
         }
         finally
         {
-            if (!cancellation.IsCancellationRequested)
-                timer?.Change(RefreshIntervalMilliSeconds, Timeout.Infinite);
+            lock (lifecycleLock)
+            {
+                if (!cancellation.IsCancellationRequested)
+                    timer?.Change(RefreshIntervalMilliSeconds, Timeout.Infinite);
+            }
         }
     }
 
