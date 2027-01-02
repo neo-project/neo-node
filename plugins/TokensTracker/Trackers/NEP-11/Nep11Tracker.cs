@@ -116,27 +116,34 @@ class Nep11Tracker : TrackerBase
             return;
         }
 
+        // Mint and burn notifications use a null endpoint, represented by UInt160.Zero.
+        var first = record.from == UInt160.Zero ? record.to : record.from;
+        if (first == UInt160.Zero) return;
+        var second = record.to != UInt160.Zero && record.to != first ? record.to : null;
+
         using ScriptBuilder sb = new();
-        sb.EmitDynamicCall(record.asset, "balanceOf", CallFlags.ReadOnly, record.from, record.tokenId);
-        sb.EmitDynamicCall(record.asset, "balanceOf", CallFlags.ReadOnly, record.to, record.tokenId);
+        sb.EmitDynamicCall(record.asset, "balanceOf", CallFlags.ReadOnly, first, record.tokenId);
+        if (second is not null)
+            sb.EmitDynamicCall(record.asset, "balanceOf", CallFlags.ReadOnly, second, record.tokenId);
         using ApplicationEngine engine = ApplicationEngine.Run(sb.ToArray(), snapshot, settings: _neoSystem.Settings, gas: 3400_0000);
-        if (engine.State.HasFlag(VMState.FAULT) || engine.ResultStack.Count != 2)
+        if (engine.State.HasFlag(VMState.FAULT) || engine.ResultStack.Count != (second is null ? 1 : 2))
         {
             TokensTracker.PluginLogger?.Warning("Fault: from[{From}] to[{To}] get {Asset} token [{TokenId}] balance fault",
                 record.from, record.to, record.asset, record.tokenId.ToHexString());
             return;
         }
-        var toBalance = engine.ResultStack.Pop();
-        var fromBalance = engine.ResultStack.Pop();
-        if (toBalance is not Integer || fromBalance is not Integer)
+        var secondBalance = second is null ? null : engine.ResultStack.Pop();
+        var firstBalance = engine.ResultStack.Pop();
+        if (firstBalance is not Integer || secondBalance is not (null or Integer))
         {
             TokensTracker.PluginLogger?.Warning("Fault: from[{From}] to[{To}] get {Asset} token [{TokenId}] balance not number",
                 record.from, record.to, record.asset, record.tokenId.ToHexString());
             return;
         }
 
-        SaveBalance(new Nep11BalanceKey(record.to, record.asset, record.tokenId), toBalance.GetInteger());
-        SaveBalance(new Nep11BalanceKey(record.from, record.asset, record.tokenId), fromBalance.GetInteger());
+        SaveBalance(new Nep11BalanceKey(first, record.asset, record.tokenId), firstBalance.GetInteger());
+        if (second is not null)
+            SaveBalance(new Nep11BalanceKey(second, record.asset, record.tokenId), secondBalance!.GetInteger());
     }
 
     private void SaveBalance(Nep11BalanceKey key, BigInteger balance)
