@@ -15,4 +15,8 @@
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="11.0.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="neo-tui" />
+  </ItemGroup>
+
 </Project>
