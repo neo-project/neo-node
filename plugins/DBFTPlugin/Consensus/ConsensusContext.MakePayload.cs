@@ -42,7 +42,12 @@ partial class ConsensusContext
         if (CommitPayloads[MyIndex] is not null)
             return CommitPayloads[MyIndex];
 
-        var block = EnsureHeader();
+        // Signers may need the ordered transactions. Setting them on Block would mark it as sent.
+        var block = new Block
+        {
+            Header = EnsureHeader().Header,
+            Transactions = TransactionHashes.Select(hash => Transactions[hash]).ToArray()
+        };
         ReadOnlyMemory<byte> signature;
         try
         {
